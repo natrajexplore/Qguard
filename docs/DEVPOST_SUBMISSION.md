@@ -1,0 +1,87 @@
+# Devpost submission — copy-paste kit
+
+## Form fields
+
+| Field | Value |
+|---|---|
+| Project name | **QGuard** |
+| Tagline (≤ 200 chars) | A zero-trust in-vehicle network gateway for QNX 8.0: every ECU is a process, every CAN frame is a message, and identity comes from the microkernel, not the packet. |
+| Category | **Automotive & Mobility** |
+| Repository | `https://github.com/natrajexplore/qguard` *(create it as a new public repo during the submission period)* |
+| Demo video | `https://youtu.be/<id>` *(public, under 3 minutes)* |
+| Built with | `qnx` `qnx-sdp-8.0` `qnx-everywhere` `c` `qemu` `posix` `message-passing` `resource-manager` `vscode` `automotive` `cybersecurity` |
+| Bonus prizes | Best Use of QNX-specific Technologies (automatic). Optional: Best Codelab/Tutorial, by publishing `docs/CODELAB.md` and pasting its URL |
+
+---
+
+## Text description
+
+### Inspiration
+
+I spend my working days building zero-trust networks: Cisco ISE, TrustSec security groups, and segmentation matrices where every endpoint proves who it is before it can talk. Then I looked at the network inside a car. CAN has no sender authentication at all. Any node can transmit any identifier, and the brake ECU believes it. Since July 2024, UN R155 has required a certified cybersecurity management system for every new vehicle in UNECE markets, so OEMs now have to answer the question CAN never could: *who sent this frame, and was it theirs to send?*
+
+Software-defined vehicles change the picture. When ECUs become processes on shared QNX compute, the microkernel already knows every sender's pid and uid. QGuard turns that into a security boundary.
+
+### What it does
+
+QGuard is a gateway process. Every ECU process sends each CAN frame to it as a synchronous QNX message, and each frame passes eight checks in bounded time:
+
+1. **Unknown ECU.** Not in the policy.
+2. **Identity.** The kernel-reported uid of the sender must match the uid bound to the ECU it claims to be.
+3. **Malformed.** Bad dlc or identifier.
+4. **Policy.** The CAN id must be in the sender's security-group allow-list (default deny, TrustSec style).
+5. **Rate.** Per-ECU and per-group token buckets stop DoS floods. A compromised ECU spends only its own budget.
+6. **Duplicate producer.** A second process cannot produce an id another process owns, identified by kernel pid.
+7. **Timing.** A learned schedule grid catches frames injected between real ones without false-positiving on jitter.
+8. **Payload.** A learned per-byte envelope catches fuzzing.
+
+Operators observe and control it through plain files: `cat /dev/qguard/stats` for live counters, per-group latency percentiles and the measured cost of each decision; `cat /dev/qguard/events` for flood-proof security events; and `echo "reload lockdown.policy" > /dev/qguard/control` for an atomic policy swap with no restart.
+
+The demo runs four ECUs at realistic periods and priorities, then attacks them six ways: flood, spoof, masquerade, rogue-process injection, scan, and compromised-firmware fuzzing and injection. Every attack is blocked, while the brake ECU's latency and deadline record are tracked throughout.
+
+### How I built it
+
+- **Portable C11 core** (`core/`): policy parser, the 8-check engine, learning, and the schedule-grid detector. It has no QNX dependencies, so it is unit-tested on the host: 3,861 checks, a full attack-scenario replay, ASan/UBSan, fuzzing and static analysis in CI.
+- **Hardened like the security product it is**: flood-proof event log, connection quotas, SHA-256 policy attestation and pinning, confined and audited reloads, strict input grammar, optional unprivileged run-as and opaque verdicts. See `SECURITY.md`.
+- **QNX layer** (`qnx/`): the gateway (`name_attach`, `MsgReceive`, `ConnectClientInfo`, disconnect pulses, timer pulses, `mlockall`, `procmgr_ability`), a resource manager for `/dev/qguard`, an ECU simulator with drift-free `clock_nanosleep(TIMER_ABSTIME)` scheduling, and an attack tool.
+- **Built and run** with QNX SDP 8.0 from QNX Everywhere, `qcc`, VS Code with the QNX Toolkit, and a `mkqnximage` QEMU x86_64 target.
+
+### How it uses QNX (where to look)
+
+| QNX capability | File / function |
+|---|---|
+| Message passing (`name_attach`, `MsgReceive`, `MsgReply`, `name_open`, `MsgSend`) | `qnx/qguardd.c` `main`, `handle_frame`; `qnx/qg_client.h` |
+| Priority-ordered receive and priority inheritance | `qnx/qguardd.c` (channel from `name_attach`, base priority 10) |
+| Kernel-attested identity (`ConnectClientInfo`, `_msg_info`) | `qnx/qguardd.c` `client_lookup` |
+| Disconnect pulses → ownership release | `qnx/qguardd.c` receive loop, `client_forget` |
+| Resource manager (`resmgr_attach`, `iofunc_*`, `resmgr_msgget`) | `qnx/qg_resmgr.c` |
+| Permanent privilege drop (`procmgr_ability` + `PROCMGR_AOP_LOCK`) | `qnx/qguardd.c` `drop_abilities` |
+| `ClockCycles` + `SYSPAGE_ENTRY(qtime)` decision timing | `qnx/qguardd.c` `handle_frame` |
+
+### Why QNX is the right foundation
+
+A security layer in the safety path must never cost a safety ECU its deadline. QNX gives that guarantee structurally. Receive is ordered by priority, so the brake ECU's frame is handled before a queued flood. Priority inheritance means the gateway runs at the brake ECU's priority while judging its frame. Microkernel isolation means a hostile process can't corrupt the gateway, and when an ECU dies the kernel tells the gateway. Most importantly, the kernel provides the sender identity that CAN lacks. On Linux sockets or a raw CAN bus you would have to bolt all of this on; on QNX it is the architecture.
+
+### Challenges
+
+The timing detector. My first rule, "flag an interval shorter than half the period", produced hundreds of false positives under the harsh jitter of my scenario test: a run of late frames followed by catch-up *looks* like an injection. It took six test-driven iterations to get right, plus fixing a bug in the test's own jitter model along the way. The result is a per-id schedule grid with a least-squares period fit, phase anchored to the earliest arrivals (delay only ever adds lateness), and self-healing re-lock. The final version runs 300 randomized jitter seeds, about 10 million legitimate frames, with one false positive, while still dropping 1,199–1,200 of 1,200 injected frames.
+
+### Accomplishments
+
+- Identity and producer binding that cannot be spoofed from the payload, which a physical CAN bus cannot offer at all.
+- Measured, not claimed: the gateway times every decision with `ClockCycles()` and every ECU tracks its own round-trip percentiles and deadline misses.
+- An operator interface that is just files, so it works from `cat`, a shell script or any language.
+
+### What I learned
+
+- How QNX's synchronous message passing turns priority into an end-to-end property, not a per-thread one.
+- How to write a resource manager, and why rendering outside the lock matters.
+- That anomaly detection lives or dies on its false-positive rate, and that a simulation which is harsher than reality is the fastest way to find out.
+
+### What's next
+
+A physical CAN bridge on a Raspberry Pi 4 with a CAN HAT; QNX security policies (secpol) to label ECU process types; signed policies with an audit log; CAN FD and 29-bit ids; and export of events as R155-style incident records to a vehicle SOC.
+
+### New project statement
+
+QGuard was created from scratch during the submission period (November 2 – December 15, 2026). The repository history starts within that period.

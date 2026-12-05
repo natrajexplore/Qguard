@@ -1,0 +1,33 @@
+# QGuard reference policy - a simplified passenger-car E/E architecture
+#
+# Read it like a TrustSec matrix: ECUs are placed in security groups, and each
+# group may only originate the CAN identifiers listed for it. Everything else
+# is denied. Each ECU is bound to the uid its QNX process runs as; the
+# gateway learns that uid from the kernel, never from the frame.
+
+# group   <name>        <tag>  [rate=<max frames/s for the whole group>] [timing=drop|alert]
+group     powertrain    10
+group     chassis       20
+group     body          30     rate=200
+group     infotainment  40     rate=60
+group     diagnostics   50     rate=100
+
+# ecu  <id>  <group>        <name>       uid=<uid>  [rate=<max frames/s for this ECU>]
+# The head unit is the most exposed ECU (remote connectivity), so it gets its
+# own budget below the group's: if it is compromised and floods, the rest of
+# the infotainment group keeps its share.
+ecu    1     powertrain     engine_ecu   uid=1001
+ecu    2     chassis        brake_ecu    uid=2002
+ecu    3     body           door_ecu     uid=3003
+ecu    4     infotainment   head_unit    uid=4004   rate=30
+ecu    5     diagnostics    obd_tester   uid=5005
+
+# allow <group>  <id>[-<id>]
+allow   powertrain    0x100-0x1FF     # engine speed, torque, throttle
+allow   chassis       0x080-0x0FF     # brake pressure, wheel speed, ESC
+allow   body          0x300-0x3FF     # doors, lights, wipers
+allow   infotainment  0x500-0x5FF     # media, navigation, HMI
+allow   diagnostics   0x7DF           # OBD-II functional request
+allow   diagnostics   0x7E0-0x7E7     # OBD-II physical requests
+
+default deny

@@ -1,0 +1,17 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "QGuard: build x86_64 (QEMU)", "type": "shell", "command": "make ARCH=x86_64",
+      "group": { "kind": "build", "isDefault": true }, "problemMatcher": ["$gcc"] },
+    { "label": "QGuard: build aarch64le (Raspberry Pi 4)", "type": "shell", "command": "make ARCH=aarch64le",
+      "group": "build", "problemMatcher": ["$gcc"] },
+    { "label": "QGuard: host tests", "type": "shell", "command": "make host-test",
+      "group": "test", "problemMatcher": ["$gcc"] },
+    { "label": "QGuard: soak (300 seeds)", "type": "shell", "command": "make soak", "group": "test" },
+    { "label": "QGuard: deploy to target", "type": "shell",
+      "command": "make deploy TARGET=${input:targetIp}", "problemMatcher": [] }
+  ],
+  "inputs": [
+    { "id": "targetIp", "type": "promptString", "description": "QNX target IP (mkqnximage prints it)" }
+  ]
+}

@@ -1,0 +1,26 @@
+# Lockdown variant, swapped in at runtime with:
+#   echo "reload /tmp/qguard/vehicle-lockdown.policy" > /dev/qguard/control
+#
+# Use case: the vehicle is moving above a speed threshold, so diagnostics are
+# disabled entirely and the infotainment budget is cut. Same ECUs and uids;
+# the change is atomic and needs no restart.
+
+group     powertrain    10
+group     chassis       20
+group     body          30     rate=100
+group     infotainment  40     rate=25
+group     diagnostics   50     rate=1
+
+ecu    1     powertrain     engine_ecu   uid=1001
+ecu    2     chassis        brake_ecu    uid=2002
+ecu    3     body           door_ecu     uid=3003
+ecu    4     infotainment   head_unit    uid=4004   rate=15
+ecu    5     diagnostics    obd_tester   uid=5005
+
+allow   powertrain    0x100-0x1FF
+allow   chassis       0x080-0x0FF
+allow   body          0x300-0x3FF
+allow   infotainment  0x500-0x5FF
+# diagnostics: no allow lines -> every diagnostic frame is denied
+
+default deny

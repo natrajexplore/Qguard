@@ -1,0 +1,55 @@
+# Continuous integration for the portable QGuard core.
+# The QNX programs need the QNX SDP (qcc) and are built separately; everything
+# that decides a verdict lives in core/ and is verified here on every push.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: tests, sanitizers, fuzz (${{ matrix.cc }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: unit tests + attack scenario
+        run: make host-test
+      - name: ASan + UBSan (all tests)
+        run: make sanitize
+      - name: randomized robustness (200k cases)
+        run: make fuzz
+
+  analysis:
+    name: static analysis + soak
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: install cppcheck
+        run: sudo apt-get update && sudo apt-get install -y cppcheck
+      - name: gcc -fanalyzer + cppcheck
+        run: make analyze
+      - name: soak (300 jitter seeds; 1 documented false positive allowed)
+        run: |
+          out=$(make soak | tail -1); echo "$out"
+          failed=$(echo "$out" | sed -n 's/.*passed, \([0-9]*\) failed.*/\1/p')
+          test "${failed:-99}" -le 1
+
+  libfuzzer:
+    name: coverage-guided fuzzing (60 s)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and run libFuzzer target
+        run: |
+          make fuzz-libfuzzer
+          ./build/fuzz/qg_fuzz -max_total_time=60 -print_final_stats=1
