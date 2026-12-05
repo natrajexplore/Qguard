@@ -38,6 +38,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cppcheck
       - name: gcc -fanalyzer + cppcheck
         run: make analyze
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: SOC forwarder (Python) - lint + unit tests
+        run: |
+          python -m pip install --quiet pyflakes
+          python -m pyflakes tools/ tests/*.py
+          make py-test PYTHON=python
       - name: soak (300 jitter seeds; 1 documented false positive allowed)
         run: |
           out=$(make soak | tail -1); echo "$out"

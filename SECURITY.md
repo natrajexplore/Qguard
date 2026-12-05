@@ -43,6 +43,13 @@ input is ideal). Expect an acknowledgement within 72 hours.
 - `/dev/qguard/events.json` exports events as JSON Lines (`qguard.event.v1`, with a severity and the policy digest) for a vehicle SOC. Every string value is a fixed token, so the output cannot be injected into, and records are never emitted truncated.
 - Each open telemetry file has its own snapshot buffer, so concurrent readers never get torn pages.
 
+**SOC forwarder (`tools/qg_soc_forward.py`)**
+- Runs outside the frame path and only reads `events.json`; run it as a dedicated user in the telemetry group (`qguardd -g`), not as root.
+- Re-validates every record against the exact schema before forwarding (defence in depth against a corrupted or spoofed source file); the source is opened `O_NONBLOCK` and reads are size-bounded.
+- Secrets come only from the environment (`QG_SOC_TOKEN`, `QG_SOC_HMAC_KEY`) and are never logged; credentials in URLs are refused.
+- HTTPS with certificate verification and TLS 1.2 minimum; plain http needs an explicit flag; HTTP redirects are never followed.
+- Bounded per-sink queues (overflow counted); state and log files are created 0600, state is written atomically, and the file sink refuses to follow a symlink (`O_NOFOLLOW`).
+
 **Least privilege**
 - After start-up the gateway permanently drops spawn, fork, pathspace, setuid, setgid, io, interrupt and physical-memory abilities (`procmgr_ability` + `PROCMGR_AOP_LOCK`).
 - Optional `-U uid[:gid]`: run as an unprivileged user once names are attached. Supplementary groups are cleared, and the drop is verified to be irreversible.

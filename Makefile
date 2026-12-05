@@ -44,7 +44,7 @@ CORE_HDR := core/qg_policy.h core/qg_engine.h core/qg_hist.h core/qg_payload.h \
 
 BINS := $(OUT)/qguardd $(OUT)/ecu_sim $(OUT)/qg_attack
 
-.PHONY: all clean host-test soak sanitize fuzz fuzz-libfuzzer analyze check deploy check-sdp
+.PHONY: all clean host-test soak sanitize fuzz fuzz-libfuzzer analyze check deploy check-sdp py-test
 
 all: check-sdp $(BINS)
 
@@ -123,11 +123,16 @@ analyze:
 	    && echo "cppcheck: clean"; \
 	else echo "(cppcheck not installed: skipped)"; fi
 
+# SOC forwarder (Python, standard library only)
+PYTHON ?= python3
+py-test:
+	$(PYTHON) -m unittest discover -s tests -p "test_*.py" -v
+
 check: host-test sanitize fuzz
 
 deploy: all
 	ssh $(TARGET_USER)@$(TARGET) "mkdir -p $(TARGET_DIR) && chmod 0755 $(TARGET_DIR)"
-	scp $(BINS) policy/*.policy scripts/demo.sh scripts/qgtop.sh \
+	scp $(BINS) policy/*.policy scripts/demo.sh scripts/qgtop.sh tools/qg_soc_forward.py \
 	  $(TARGET_USER)@$(TARGET):$(TARGET_DIR)/
 	# qguardd refuses policy files that a non-root user could modify
 	ssh $(TARGET_USER)@$(TARGET) "chmod 0644 $(TARGET_DIR)/*.policy"

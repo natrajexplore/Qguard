@@ -18,6 +18,7 @@
 [Quick start](#quick-start) ·
 [Policy](#policy-language) ·
 [Operations](#operating-the-gateway) ·
+[SOC export](#soc-forwarder-toolsqg_soc_forwardpy) ·
 [Security](#hardening-the-gateway-itself) ·
 [Results](#verified-results) ·
 [Roadmap](#roadmap)
@@ -290,6 +291,31 @@ Each line of `/dev/qguard/events.json` is one self-contained record:
 
 Every string value is a fixed token, so the output cannot be injected into, and a record is never emitted truncated. `severity` is `high` for identity, policy and producer violations, `medium` for rate, timing and payload, and `low` otherwise.
 
+
+### SOC forwarder (`tools/qg_soc_forward.py`)
+
+A Python companion (standard library only, Python 3.8+) that ships these records off the vehicle. It only reads the telemetry file and never sits in the frame path, so a slow or unreachable SOC cannot delay a single CAN frame.
+
+```sh
+export QG_SOC_TOKEN=...        # secrets come from the environment, never the command line
+export QG_SOC_HMAC_KEY=...     # optional: HMAC-SHA256 signature on every batch
+python3 qg_soc_forward.py --vehicle-id VIN-DEMO-001 --state /var/qguard/soc.state \
+    --sink https://soc.example.com/ingest \
+    --sink syslog+tcp://siem.example.com:6514 \
+    --sink file:/var/log/qguard-soc.jsonl
+```
+
+| Feature | Detail |
+|---|---|
+| Sinks | `stdout`, `file:` (mode 0600, size rotation), `https://` (NDJSON batches), `syslog+udp://` / `syslog+tcp://` (RFC 5424, RFC 6587 framing) |
+| No duplicates | Events are deduplicated across polls and restarts (`--state`); growth of a coalesced event is sent as an `update` with `repeat_delta` |
+| Envelope | schema `qguard.soc.v1`: sequence number, vehicle id, forwarder host, UTC receive time, severity, original event |
+| Resilience | Per-sink bounded queues, exponential backoff with jitter, overflow counted, final flush on SIGTERM |
+| Input safety | Every record validated against the exact schema (key set, types, ranges, fixed tokens); anything else is counted and dropped |
+| Transport safety | HTTPS with certificate verification (TLS 1.2+, optional `--ca-file`); plain http refused unless `--allow-insecure-http`; redirects never followed, so the token cannot leak |
+
+`python3 qg_soc_forward.py --source events.json --once` processes a single snapshot, which is handy for testing on the host. `make py-test` runs its 29 unit tests, including real HTTP, syslog and file round trips.
+
 ### Running the parts by hand
 
 ```sh
@@ -396,6 +422,7 @@ Every push runs the same checks in [GitHub Actions](.github/workflows/ci.yml), w
 | Robustness | `tests/test_fuzz.c`: 200k randomized policy/frame cases per run, invariants checked after every frame | all invariants held |
 | Coverage-guided fuzzing | libFuzzer target from the same harness (300k+ executions per CI run) | 0 crashes |
 | Static analysis | `gcc -fanalyzer`, cppcheck (exhaustive) | 0 findings |
+| SOC forwarder | `tests/test_soc_forward.py`: 29 tests (validation, dedupe, HTTP/syslog/file round trips), pyflakes | passed |
 | Stability | 300-seed soak | 299 / 300 (1 documented physical limit) |
 | Build hardening | `-fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now`, `-Wall -Wextra -Wformat=2 -Wshadow -Wvla -Werror` | enforced |
 
@@ -405,7 +432,7 @@ The fuzz invariants include: hard checks (unknown sender, identity mismatch, pol
 
 | Standard | How QGuard relates |
 |---|---|
-| **UN R155** (vehicle CSMS) | Detection of attacks on in-vehicle networks, and retained, exportable evidence (`events.json`, first-occurrence records, policy digest in every record) |
+| **UN R155** (vehicle CSMS) | Detection of attacks on in-vehicle networks, retained evidence (first-occurrence records, policy digest in every record), and delivery to a SOC (`tools/qg_soc_forward.py`) |
 | **ISO/SAE 21434** | Threat-driven design (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)), documented residual risks, verification evidence in [`docs/CODE_REVIEW.md`](docs/CODE_REVIEW.md) |
 | **CWE** | Every review finding mapped to its CWE (e.g. CWE-22, CWE-273, CWE-367, CWE-400, CWE-770) |
 | **SEI CERT C** | Strict conversions instead of `atoi`/`atof` (ERR34-C), privilege drop order (POS36-C/POS37-C), TOCTOU-safe file checks (FIO45-C) |
@@ -432,7 +459,9 @@ qnx/               QNX 8.0 programs
   qg_client.h        shared client helpers
 policy/            vehicle.policy, vehicle-lockdown.policy
 scripts/           demo.sh (end-to-end demo), qgtop.sh (live dashboard)
-tests/             test_core.c (unit), test_scenario.c (attack replay), test_fuzz.c (fuzz harness)
+tools/             qg_soc_forward.py (Python SOC forwarder: HTTPS, syslog, file)
+tests/             test_core.c (unit), test_scenario.c (attack replay), test_fuzz.c (fuzz harness),
+                   test_soc_forward.py (forwarder tests), fixtures/ (real renderer output)
 examples/codelab/  tickstats.c, companion code for docs/CODELAB.md
 docs/              ARCHITECTURE, CODE_REVIEW, CODELAB, DEVPOST_SUBMISSION, VIDEO_SCRIPT,
                    SUBMISSION_CHECKLIST
@@ -455,10 +484,10 @@ SECURITY.md        trust boundaries, hardening, residual risks, vulnerability re
 - [ ] QNX security policies (secpol) to label ECU process types, so identity rests on type labels as well as uids.
 - [ ] Signed policy files, plus an audit log on a separate resource manager.
 - [ ] CAN FD and 29-bit identifiers; SOME/IP service-level policy for Ethernet backbones.
-- [ ] A forwarder that ships `events.json` to an off-board SOC.
 - [x] Per-ECU rate limits (`ecu ... rate=`).
 - [x] Per-group alert-only timing (`group ... timing=alert`).
 - [x] JSON Lines security-event export (`/dev/qguard/events.json`).
+- [x] SOC forwarder to HTTPS, syslog and file sinks (`tools/qg_soc_forward.py`).
 - [x] Independent code and security review, all 18 findings fixed.
 
 ## FAQ

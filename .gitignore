@@ -6,3 +6,5 @@ build/
 *.zip
 crash-*
 leak-*
+__pycache__/
+*.pyc
