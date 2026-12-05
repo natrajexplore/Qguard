@@ -51,15 +51,25 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 | **Language** | C11, no dynamic allocation on the hot path |
 | **License** | [MIT](LICENSE) |
 
+### For jury members: a 5-minute review path
+
+1. **See it pass.** The [CI badge](https://github.com/natrajexplore/Qguard/actions/workflows/ci.yml) at the top runs every test, sanitizer, fuzzer and analyzer on each push.
+2. **Read the core idea in code.** [`qnx/qguardd.c`](qnx/qguardd.c) `handle_frame()`: the kernel's `ConnectClientInfo` answer, not the frame, decides who the sender is.
+3. **Read the decision.** [`core/qg_engine.c`](core/qg_engine.c) `qg_engine_inspect()`: the eight checks, in order, in under 100 lines.
+4. **Check the evidence.** [Verified results](#verified-results) below, reproducible with `make host-test` on any Linux machine.
+5. **Check how it defends itself.** [`docs/CODE_REVIEW.md`](docs/CODE_REVIEW.md): 18 findings, each with a CWE, a fix and a regression test.
+
 ---
 
 ## Contents
 
-- [Why this problem](#why-this-problem)
-- [How it works](#how-it-works)
+- [For jury members: a 5-minute review path](#for-jury-members-a-5-minute-review-path)
+- [Why this problem](#why-this-problem) · [How QGuard compares](#how-qguard-compares)
+- [How it works](#how-it-works) · [Data flow](#end-to-end-data-flow) · [Design decisions](#design-decisions)
 - [Quick start](#quick-start)
 - [Policy language](#policy-language)
-- [Operating the gateway](#operating-the-gateway)
+- [Operating the gateway](#operating-the-gateway) · [SOC forwarder](#soc-forwarder-toolsqg_soc_forwardpy)
+- [Threat model (STRIDE)](#threat-model-stride)
 - [Hardening the gateway itself](#hardening-the-gateway-itself)
 - [Where QNX is used](#where-qnx-is-used-for-reviewers)
 - [Demo walkthrough](#demo-walkthrough-scriptsdemosh)
@@ -70,6 +80,7 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 - [Limitations](#limitations-stated-plainly)
 - [Roadmap](#roadmap)
 - [FAQ](#faq)
+- [Glossary](#glossary)
 - [Contributing and security](#contributing-and-security)
 
 ---
@@ -81,6 +92,17 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 - **The architecture has changed.** Software-defined vehicles consolidate ECUs as processes on shared compute, and QNX runs that compute in many cars. Once two "ECUs" are two processes, the microkernel can answer the questions the bus never could: *who sent this, and is it theirs to send?*
 
 QGuard applies the zero-trust segmentation model from enterprise networks (security groups, an explicit allow-list matrix, identity bound to the endpoint) inside the vehicle. It does so on a real-time foundation, so the security layer never costs the brake ECU its deadline.
+
+### How QGuard compares
+
+| Approach | Where it acts | Tells senders apart? | Blocks inline? | Needs keys? |
+|---|---|---|---|---|
+| CAN intrusion detection (IDS) | listens on the bus | no: any node can send any id | usually alert-only | no |
+| ID-filtering gateway ECU | between bus segments | per segment, not per node | yes | no |
+| AUTOSAR SecOC (frame MACs) | in every ECU | by key: a node without the key cannot forge; a compromised ECU can send whatever its keys cover | receiver rejects | yes, provisioned per ECU |
+| **QGuard** | between ECU processes on shared compute | **yes: per process, attested by the kernel** | **yes, in bounded time** | **no** |
+
+These approaches complement each other. QGuard's precondition is that ECU functions run as processes on QNX, which is where software-defined vehicles are heading. Legacy ECUs on a physical bus are reached through a bridge (see [Roadmap](#roadmap)).
 
 ## How it works
 
@@ -103,6 +125,31 @@ QGuard applies the zero-trust segmentation model from enterprise networks (secur
 - **Synchronous message passing** replaces the shared bus. A sender blocks until the gateway replies, so back-pressure is natural and there is no medium to flood.
 - **Priority-ordered receive with priority inheritance.** The brake ECU's frames (prio 40) are served ahead of a prio-10 flood, and the gateway runs at the sender's priority while it handles them.
 - **Telemetry and control are plain files**, served by a low-priority resource-manager thread that can never delay the decision path.
+
+### End-to-end data flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant ECU as ECU process (e.g. brake_ecu)
+    participant K as QNX microkernel
+    participant G as qguardd (decision thread)
+    participant R as resmgr thread (/dev/qguard)
+    participant F as qg_soc_forward.py
+    participant S as Vehicle SOC
+    ECU->>K: MsgSend(frame)
+    K->>G: MsgReceive (highest priority first)
+    G->>K: ConnectClientInfo()
+    K-->>G: uid, pid (cannot be forged by the sender)
+    G->>G: qg_engine_inspect(): 8 checks, fixed tables
+    G-->>ECU: MsgReply(FWD / ALERT / DROP)
+    Note over G,R: events and counters kept in fixed-size memory
+    F->>R: read events.json (every 2 s)
+    R-->>F: JSON Lines snapshot
+    F->>S: HTTPS batch / syslog (signed, deduplicated)
+```
+
+The decision path (steps 1 to 6) never waits on telemetry or the network: the resource manager runs at a lower priority, and the forwarder is a separate process that only reads a file.
 
 ### The decision pipeline
 
@@ -144,6 +191,20 @@ A naive "interval too short" rule false-positives whenever a late frame is follo
 - **Self-healing.** If an attack nudges the grid, it re-locks automatically.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and the iterations it took to get there.
+
+### Design decisions
+
+| Decision | Why |
+|---|---|
+| Message passing instead of a shared bus | The kernel attaches the sender's identity to every message, and a synchronous send gives back-pressure for free. |
+| Deterministic checks before statistical ones | Identity, policy and producer violations are certain, so they always drop. Only learned checks can be set to alert. |
+| Fixed tables, no allocation on the hot path | Every frame costs the same bounded time, so the gateway cannot be slowed by crafted input. |
+| Rate limiting before producer binding | A flood can never take ownership of an identifier. |
+| Per-ECU budget before the group budget | A compromised ECU spends its own budget, never its neighbours'. |
+| Schedule grid instead of an interval rule | Late-then-on-time frames are normal under load; only an extra frame in an occupied slot is an injection. |
+| Fail closed | A policy with any error is rejected whole, and the default is deny. |
+| Telemetry through a low-priority resource manager | Operators use `cat` and `echo`, and reading stats can never delay a brake frame. |
+| Portable C11 core, thin QNX layer | The decision logic is tested on any host, under sanitizers and fuzzers, in CI. |
 
 ## Quick start
 
@@ -267,6 +328,30 @@ default deny
 | `events.json` | 0440 | the same events as JSON Lines (schema `qguard.event.v1`) for a vehicle SOC |
 | `control` | 0600 | write a command; read it back for the result |
 
+### What `stats` looks like
+
+Genuine output of the engine's renderer after a short replay (normal traffic, then a flood, a spoof and an injection):
+
+```
+QGuard zero-trust CAN gateway   uptime 20.0s   mode ENFORCE
+phase   PROTECTING (4 ids profiled, 4 periodic)
+policy  vehicle.policy  (5 groups, 5 ecus, default deny)
+sha256  94455f68ae5882d8aea193dfde182f44555778b61635e89965bd23bc1664066f
+frames  7725   forwarded 6607   alerted 0   dropped 1118
+
+BLOCKED BY
+  unknown_ecu            0
+  identity              40
+  policy                40
+  malformed              0
+  rate                 988
+  dup_producer          50
+  timing                 0
+  payload                0
+```
+
+On the target, `stats` also shows the decision cost (`decide p50/p99/max`, timed with `ClockCycles()`) and per-group latency histograms. Those are measured only by the QNX build, so they are left out of this host sample.
+
 ### Control commands
 
 ```sh
@@ -333,6 +418,22 @@ See [`SECURITY.md`](SECURITY.md) for the reasoning behind each flag.
 sha256sum vehicle.policy                 # on the build host
 ./qguardd -p /etc/qguard/vehicle.policy -H <sha256> -U 900:900 -g 950 -Q &
 ```
+
+## Threat model (STRIDE)
+
+| STRIDE | Threat in the vehicle | QGuard defence | Evidence |
+|---|---|---|---|
+| **S**poofing | Head unit claims to be the brake ECU | `identity`: kernel uid must match the ECU's bound uid | scenario: 400 / 400 identity drops |
+| **S**poofing | ECU sends an identifier outside its role | `policy`: group allow-list, default deny | scenario: 400 / 400 policy drops |
+| **T**ampering | Extra frames injected into a periodic stream | `timing` (schedule grid), `dup_producer` | scenario: 1,199 / 1,200 and 2,000 / 2,000 drops |
+| **T**ampering | Fuzzed or out-of-range payloads | `payload` (learned envelope), `malformed` | scenario: 40 / 40 drops |
+| **T**ampering | Swapped or edited policy file | ownership checks, SHA-256 pin (`-H`, `sha256=`), fail-closed parse | `test_secure_load`, `test_strict_numbers` |
+| **R**epudiation | Attacker denies sending, or erases the trail | events carry kernel pid/uid; first occurrence kept; control commands audited; SOC envelopes sequenced and HMAC-signed | `test_event_integrity`, `test_soc_forward.py` |
+| **I**nformation disclosure | Attacker learns which detector fired and adapts | telemetry mode 0440, opaque verdicts (`-Q`) | [`SECURITY.md`](SECURITY.md) |
+| **I**nformation disclosure | `reload /etc/shadow` style file reads | reload confined to the policy directory | demo step: refused reload |
+| **D**enial of service | Flooding the gateway | per-ECU then per-group token buckets; priority-ordered receive | scenario: 9,851 frames rate-limited, `test_per_ecu_rate` |
+| **D**enial of service | Exhausting connections to lock out a restarting ECU | per-uid connection quotas | [`docs/CODE_REVIEW.md`](docs/CODE_REVIEW.md) F-02 |
+| **E**levation of privilege | Code execution inside the gateway | abilities permanently dropped, optional `-U`, hardened build | [`SECURITY.md`](SECURITY.md) |
 
 ## Hardening the gateway itself
 
@@ -515,6 +616,22 @@ The learned checks (timing and payload) would treat that traffic as normal. The 
 
 Yes: `make host-test` runs the full engine, the unit tests and the attack replay on Linux or macOS. Running the gateway itself needs QNX 8.0, which is free for non-commercial use through QNX Everywhere.
 </details>
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| **CAN** | Controller Area Network, the bus most in-vehicle control traffic uses. Frames carry an identifier but no sender identity. |
+| **ECU** | Electronic Control Unit: the computer behind one vehicle function (brakes, engine, doors, head unit). |
+| **SDV** | Software-defined vehicle: functions run as software on shared compute instead of one box each. |
+| **SOC** | Security Operations Centre: the team and systems that collect and respond to security events. |
+| **UN R155** | UNECE regulation requiring a certified cybersecurity management system for new vehicles. |
+| **ISO/SAE 21434** | The automotive cybersecurity engineering standard. |
+| **Security group / tag** | A set of ECUs that share permissions, as in enterprise TrustSec segmentation. |
+| **Token bucket** | A rate limiter: each frame spends a token, and tokens refill at the allowed rate. |
+| **Priority inheritance** | A QNX server temporarily runs at its client's priority, so a high-priority request is never stuck behind low-priority work. |
+| **Resource manager** | A QNX process that serves a path such as `/dev/qguard`, so ordinary file tools can read and control it. |
+| **Pulse** | A small, non-blocking QNX message, used here for timers and client disconnects. |
 
 ## Contributing and security
 
