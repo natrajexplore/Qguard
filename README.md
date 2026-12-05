@@ -1,5 +1,8 @@
 # QGuard — a zero-trust in-vehicle network gateway for QNX 8.0
 
+[![ci](https://github.com/natrajexplore/Qguard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/natrajexplore/Qguard/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Every ECU is a QNX process. Every CAN frame is a message to the gateway. Identity comes from the microkernel, never from the packet.**
 
 QGuard is a real-time security gateway for software-defined vehicles. Each frame passes through eight checks in a constant-time pipeline before it reaches the rest of the car. Two of them are possible only because the gateway runs on QNX:
