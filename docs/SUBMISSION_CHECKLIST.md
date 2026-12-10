@@ -20,12 +20,12 @@ Deadline: **December 15, 2026, 2:00 pm ET** (12:30 am IST, December 16). Submit 
 
 ## You still need to do
 
-1. [ ] Create a **new public GitHub repo** (e.g. `natrajexplore/qguard`), push these files, and confirm **MIT** shows in the About sidebar. Commit dates must fall within Nov 2 – Dec 15, 2026.
-2. [ ] On your Ubuntu host: `source qnxsdp-env.sh && make && make check`. Fix anything `qcc` reports. The QNX layer was written against the SDP 8.0 documentation and syntax-checked against stub headers, but it has not yet been compiled with the real `qcc`. Watch especially the extended OCB in `qnx/qg_resmgr.c` and the hardening flags (`make HARDEN= HARDEN_LD=` disables them if the toolchain objects).
-2a. [ ] After pushing, confirm the GitHub Actions **ci** workflow is green (tests, sanitizers, fuzzing, static analysis, soak).
-2b. [ ] `qguard.zip` in the folder is a stale snapshot from before the security hardening. Regenerate it from the current tree or delete it (it is now git-ignored).
-3. [ ] `mkqnximage --type=qemu --arch=x86_64 --build && mkqnximage --run`, then `make deploy TARGET=<ip>` and `sh demo.sh` on the target.
-4. [ ] Fill in the "Results on QNX 8.0" table in the README with your measured numbers.
+1. [x] Create a **new public GitHub repo** (e.g. `natrajexplore/qguard`), push these files, and confirm **MIT** shows in the About sidebar. Commit dates must fall within Nov 2 – Dec 15, 2026.
+2. [x] Built with the real SDP 8.0 `qcc` on Ubuntu (x86_64 and aarch64le, 0 warnings after two small fixes) and host tests pass.
+2a. [x] After pushing, confirm the GitHub Actions **ci** workflow is green (tests, sanitizers, fuzzing, static analysis, soak).
+2b. [x] `qguard.zip` in the folder is a stale snapshot from before the security hardening. Regenerate it from the current tree or delete it (it is now git-ignored).
+3. [x] `mkqnximage --type=qemu --arch=x86_64 --build`, booted under QEMU (TCG, since nested KVM froze the VMware VM), `make deploy` and `sh demo.sh` ran end to end. Log: `docs/demo-qnx800-qemu.log`.
+4. [x] Fill in the "Results on QNX 8.0" table in the README with your measured numbers.
 5. [ ] Record the video with `docs/VIDEO_SCRIPT.md` (under 3 min, shows QNX running, no copyrighted music) and upload it to YouTube as **Public**.
 6. [ ] Optional bonus: publish `docs/CODELAB.md` (GitHub page, dev.to or Medium) and paste the URL in the codelab field.
 7. [ ] Paste the Devpost text, pick the category, and add the repo and video URLs. **Submit** (don't just save a draft).

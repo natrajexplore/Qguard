@@ -520,7 +520,7 @@ int main(int argc, char **argv)
             continue;
         }
 
-        if (info.msglen < sizeof msg.type) {    /* too short to have a type */
+        if (info.msglen < (ssize_t)sizeof msg.type) {  /* too short to have a type */
             MsgError(rcvid, EINVAL);
             continue;
         }

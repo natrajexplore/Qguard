@@ -37,7 +37,7 @@ The review found **18 issues: 2 high, 7 medium, 5 low and 4 informational.** Non
 | Dynamic testing | Existing unit and scenario tests; new regression tests; ASan + UBSan; 300-seed soak |
 | Fuzzing | New harness `tests/test_fuzz.c`: mutated policies plus hostile frame streams, with invariants checked after every frame; also builds as a libFuzzer target |
 | Static analysis | gcc 14 `-fanalyzer`, cppcheck 2.17 (`--check-level=exhaustive`), clang `-Wformat-nonliteral` |
-| QNX layer | No QNX SDP was available. The code was compile-checked with gcc and clang against stub headers that mirror the documented SDP 8.0 API signatures (§7). |
+| QNX layer | Originally compile-checked against stub headers mirroring the SDP 8.0 API (§7). Since then built with the real SDP 8.0 `qcc` (gcc 12.2.0) for x86_64 and aarch64le with 0 warnings, and the full demo was run on a QNX 8.0 QEMU target (log: `docs/demo-qnx800-qemu.log`). |
 
 Severity follows the CVSS v3.1 qualitative scale, judged for the in-vehicle deployment described in the README.
 
@@ -151,6 +151,8 @@ All runs: gcc 14.2 and clang (Debian), in Docker, from a clean `build/`.
 | `make soak` (300 seeds) | 299 pass, 1 documented false positive (R-7; identical on the pre-review code) |
 | `CC=clang make check` | identical results |
 | QNX sources vs SDP-8.0 stub headers, gcc + clang, `-Wall -Wextra -Wformat=2 -Werror` (+ `-fanalyzer` on the daemon) | clean |
+| QNX sources with real SDP 8.0 `qcc`, x86_64 + aarch64le, hardening flags on | clean (0 warnings) |
+| `demo.sh` on QNX 8.0 (QEMU x86_64) | all attack classes blocked, brake_ecu 0 deadline misses |
 | Decision-cost micro-benchmark, original vs hardened | 6.4–6.8 → 8.0–8.6 ns/frame on the worst case (every other frame a logged drop) |
 
 **Important limit of this review:** the stub check proves the QNX code is consistent with the documented API signatures. It does not prove it builds against the real SDP headers or behaves correctly on target. That is R-1.

@@ -108,7 +108,9 @@ static void ocb_free(IOFUNC_OCB_T *ocb)
     }
 }
 
-static iofunc_funcs_t ocb_funcs = { _IOFUNC_NFUNCS, ocb_calloc, ocb_free };
+static iofunc_funcs_t ocb_funcs = {
+    .nfuncs = _IOFUNC_NFUNCS, .ocb_calloc = ocb_calloc, .ocb_free = ocb_free
+};
 static iofunc_mount_t mountpoint = { .funcs = &ocb_funcs };
 
 static int file_of(const iofunc_attr_t *a)
@@ -208,6 +210,9 @@ static void audit(const caller_t *who, const char *cmd, const char *arg)
     sanitize(a, sizeof a, arg);
     pthread_mutex_lock(&sh->lock);
     sanitize(r, sizeof r, sh->last_result);
+    size_t n = strlen(sh->last_result);  /* results end in '\n': drop it, not '?' */
+    if (n && n < sizeof r && sh->last_result[n - 1] == '\n')
+        r[n - 1] = '\0';
     pthread_mutex_unlock(&sh->lock);
     fprintf(stderr, "qguardd: audit: pid=%d uid=%d cmd=\"%s%s%s\" -> %s\n",
             who->pid, who->uid, c, arg ? " " : "", a, r);

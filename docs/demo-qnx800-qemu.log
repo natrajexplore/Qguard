@@ -1,0 +1,191 @@
+
+==================================================================
+ 1. start qguardd (enforce mode, 12s learning window)
+==================================================================
+qguardd: dropped spawn/fork/pathspace/setuid/setgid/io/irq/physmem abilities
+qguardd: serving 'qguard' (policy vehicle.policy, 5 groups, 5 ecus, mode enforce, learning 12.0s)
+qguardd: policy sha256 94455f68ae5882d8aea193dfde182f44555778b61635e89965bd23bc1664066f
+nrw-rw-rw-  1 root root 0 2026-12-10 18:48 /dev/name/local/qguard
+
+/dev/qguard:
+total 0
+nrw-------  1 root root 0 2026-12-10 18:48 control
+nr--r-----  1 root root 0 2026-12-10 18:48 events
+nr--r-----  1 root root 0 2026-12-10 18:48 events.json
+nr--r-----  1 root root 0 2026-12-10 18:48 stats
+
+==================================================================
+ 2. start ECUs - each is its own process, uid and priority
+==================================================================
+brake_ecu: pid 1212439 uid 2002 prio 40 -> id 0x0A0 every 5.0 ms (deadline 5.0 ms)
+engine_ecu: pid 1212440 uid 1001 prio 30 -> id 0x110 every 10.0 ms (deadline 10.0 ms)
+door_ecu: pid 1212442 uid 3003 prio 15 -> id 0x320 every 100.0 ms (deadline 100.0 ms)
+head_unit: pid 1212443 uid 4004 prio 12 -> id 0x510 every 50.0 ms (deadline 50.0 ms)
+
+==================================================================
+ 3. learned baseline - normal traffic only
+==================================================================
+QGuard zero-trust CAN gateway   uptime 15.1s   mode ENFORCE
+phase   PROTECTING (4 ids profiled, 4 periodic)
+policy  vehicle.policy  (5 groups, 5 ecus, default deny)
+sha256  94455f68ae5882d8aea193dfde182f44555778b61635e89965bd23bc1664066f
+frames  4630   forwarded 4630   alerted 0   dropped 0
+decide  p50 4607 ns   p99 18431 ns   max 805542 ns   (cost of one decision)
+
+BLOCKED BY
+  unknown_ecu            0
+  identity               0
+  policy                 0
+  malformed              0
+  rate                   0
+  dup_producer           0
+  timing                 0
+  payload                0
+
+GROUP              PASSED    DROPPED   LAT p50   LAT p99   LAT max
+powertrain           1403          0      39us     143us     682us
+chassis              2805          0      39us     143us     395us
+body                  141          0      51us     175us     192us
+infotainment          281          0      35us     111us     260us
+diagnostics             0          0       0us       0us       0us
+
+==================================================================
+ 4. ATTACK: DoS flood from a compromised head unit (prio 10, max rate)
+==================================================================
+atk-flood: pid 1245209 uid 4004 prio 10 claims ecu 4, id 0x5F0, max rate for 5s
+   atk-flood   sent=16903   fwd=28      drop=16875   alert=0     rtt p50=51us p99=175us max=541us miss=0  blocked: rate=16875
+   atk-flood   sent=33524   fwd=55      drop=33469   alert=0     rtt p50=51us p99=191us max=541us miss=0  blocked: rate=33469
+   atk-flood   sent=50247   fwd=80      drop=50167   alert=0     rtt p50=51us p99=191us max=541us miss=0  blocked: rate=50167
+   atk-flood   sent=66668   fwd=105     drop=66563   alert=0     rtt p50=55us p99=191us max=927us miss=0  blocked: rate=66563
+   atk-flood   sent=83296   fwd=131     drop=83165   alert=0     rtt p50=55us p99=191us max=927us miss=0  blocked: rate=83165
+== atk-flood   sent=83296   fwd=131     drop=83165   alert=0     rtt p50=55us p99=191us max=927us miss=0  blocked: rate=83165
+
+-> brake latency under flood (look at the chassis row):
+GROUP              PASSED    DROPPED   LAT p50   LAT p99   LAT max
+powertrain           1906          0      39us     159us     682us
+chassis              3813          0      39us     159us     656us
+body                  191          0      51us     207us     234us
+infotainment          434      83244      17us      95us     509us
+diagnostics             0          0       0us       0us       0us
+
+==================================================================
+ 5. ATTACK: spoofing - head unit sends the brake id / claims to be brake ECU
+==================================================================
+atk-spoof: pid 1269785 uid 4004 prio 10 claims ecu 4, id 0x0A0, rate-paced for 5s
+   atk-spoof   sent=201     fwd=0       drop=201     alert=0     rtt p50=79us p99=255us max=280us miss=0  blocked: identity=100 policy=101
+   atk-spoof   sent=401     fwd=0       drop=401     alert=0     rtt p50=79us p99=239us max=280us miss=0  blocked: identity=200 policy=201
+   atk-spoof   sent=601     fwd=0       drop=601     alert=0     rtt p50=79us p99=239us max=280us miss=0  blocked: identity=300 policy=301
+   atk-spoof   sent=801     fwd=0       drop=801     alert=0     rtt p50=79us p99=207us max=280us miss=0  blocked: identity=400 policy=401
+== atk-spoof   sent=1000    fwd=0       drop=1000    alert=0     rtt p50=79us p99=223us max=366us miss=0  blocked: identity=500 policy=500
+
+==================================================================
+ 6. ATTACK: rogue process with the brake ECU's uid injects brake frames
+==================================================================
+atk-inject: pid 1277977 uid 2002 prio 10 claims ecu 2, id 0x0A0, rate-paced for 5s
+   atk-inject  sent=501     fwd=0       drop=501     alert=0     rtt p50=79us p99=287us max=444us miss=0  blocked: dup_producer=501
+   atk-inject  sent=1001    fwd=0       drop=1001    alert=0     rtt p50=79us p99=287us max=444us miss=0  blocked: dup_producer=1001
+   atk-inject  sent=1501    fwd=0       drop=1501    alert=0     rtt p50=79us p99=255us max=444us miss=0  blocked: dup_producer=1501
+   atk-inject  sent=2001    fwd=0       drop=2001    alert=0     rtt p50=79us p99=255us max=444us miss=0  blocked: dup_producer=2001
+== atk-inject  sent=2500    fwd=0       drop=2500    alert=0     rtt p50=79us p99=255us max=821us miss=0  blocked: dup_producer=2500
+
+==================================================================
+ 7. ATTACK: reconnaissance scan of all 2048 identifiers
+==================================================================
+atk-scan: pid 1286169 uid 4004 prio 10 claims ecu 4, id 0x000, rate-paced for 3s
+   atk-scan    sent=2001    fwd=6       drop=1995    alert=0     rtt p50=59us p99=207us max=463us miss=0  blocked: policy=1745 rate=250
+   atk-scan    sent=4000    fwd=11      drop=3989    alert=0     rtt p50=59us p99=207us max=463us miss=0  blocked: policy=3488 rate=501
+== atk-scan    sent=6000    fwd=16      drop=5984    alert=0     rtt p50=59us p99=207us max=463us miss=0  blocked: policy=5232 rate=752
+
+==================================================================
+ 8. COMPROMISE: door ECU firmware starts fuzzing its own payload
+==================================================================
+door_ecu: *** firmware COMPROMISED (fuzzing) ***
+
+==================================================================
+ 9. COMPROMISE: engine ECU firmware injects extra frames between real ones
+==================================================================
+engine_ecu: *** firmware COMPROMISED (burst injection) ***
+door_ecu: *** firmware restored (fuzzing) ***
+engine_ecu: *** firmware restored (burst injection) ***
+
+==================================================================
+ 10. security events (newest first)
+==================================================================
+# last 64 entries, 94288 security events in total, newest first
+[   38.212s] DROP  timing       ecu=1   id=0x110 pid=1212440  uid=1001 x1503 (until 43.213s)
+[   33.265s] DROP  payload      ecu=3   id=0x320 pid=1212442  uid=3003 x50 (until 38.164s)
+[   33.181s] DROP  policy       ecu=4   id=0x76F pid=1286169  uid=4004
+[   33.180s] DROP  policy       ecu=4   id=0x76E pid=1286169  uid=4004
+[   33.180s] DROP  policy       ecu=4   id=0x76D pid=1286169  uid=4004
+[   33.179s] DROP  policy       ecu=4   id=0x76C pid=1286169  uid=4004
+[   33.179s] DROP  policy       ecu=4   id=0x76B pid=1286169  uid=4004
+[   33.179s] DROP  policy       ecu=4   id=0x76A pid=1286169  uid=4004
+[   33.178s] DROP  policy       ecu=4   id=0x769 pid=1286169  uid=4004
+[   33.177s] DROP  policy       ecu=4   id=0x768 pid=1286169  uid=4004
+[   33.177s] DROP  policy       ecu=4   id=0x767 pid=1286169  uid=4004
+[   33.177s] DROP  policy       ecu=4   id=0x766 pid=1286169  uid=4004
+[   33.176s] DROP  policy       ecu=4   id=0x765 pid=1286169  uid=4004
+[   33.176s] DROP  policy       ecu=4   id=0x764 pid=1286169  uid=4004
+[   33.175s] DROP  policy       ecu=4   id=0x763 pid=1286169  uid=4004
+[   33.174s] DROP  policy       ecu=4   id=0x762 pid=1286169  uid=4004
+[   33.174s] DROP  policy       ecu=4   id=0x761 pid=1286169  uid=4004
+[   33.173s] DROP  policy       ecu=4   id=0x760 pid=1286169  uid=4004
+[   33.173s] DROP  policy       ecu=4   id=0x75F pid=1286169  uid=4004
+
+-> the same events as JSON Lines for a vehicle SOC (first 2 records):
+{"schema":"qguard.event.v1","kind":"recent","ts_s":38.211505,"last_s":43.213243,"repeat":1503,"action":"DROP","reason":"timing","severity":"medium","ecu":1,"can_id":272,"pid":1212440,"uid":1001,"policy_sha256":"94455f68ae5882d8aea193dfde182f44555778b61635e89965bd23bc1664066f"}
+{"schema":"qguard.event.v1","kind":"recent","ts_s":33.264574,"last_s":38.164405,"repeat":50,"action":"DROP","reason":"payload","severity":"medium","ecu":3,"can_id":800,"pid":1212442,"uid":3003,"policy_sha256":"94455f68ae5882d8aea193dfde182f44555778b61635e89965bd23bc1664066f"}
+
+==================================================================
+ 11. runtime policy swap - lockdown while driving, no restart
+==================================================================
+qguardd: audit: pid=1159189 uid=0 cmd="reload /data/var/tmp/qguard/vehicle-lockdown.policy" -> ok: policy reloaded from /data/var/tmp/qguard/vehicle-lockdown.policy (sha256 7b0cda33bb31cb377b9e7ad7d1c3a1d3189a84528a91b3673d27cde6a0026f96)
+ok: policy reloaded from /data/var/tmp/qguard/vehicle-lockdown.policy (sha256 7b0cda33bb31cb377b9e7ad7d1c3a1d3189a84528a91b3673d27cde6a0026f96)
+
+==================================================================
+ 12. hardening: reload outside the policy directory is refused
+==================================================================
+qguardd: audit: pid=1159189 uid=0 cmd="reload /etc/passwd" -> error: reload rejected, previous policy kept: outside the policy directory
+error: reload rejected, previous policy kept: outside the policy directory
+-> every control command is audited on qguardd's stderr with pid/uid
+
+==================================================================
+ 13. final results
+==================================================================
+== brake_ecu   sent=9057    fwd=9057    drop=0       alert=0     rtt p50=87us p99=255us max=1570us miss=0
+== engine_ecu  sent=6032    fwd=4529    drop=1503    alert=0     rtt p50=79us p99=239us max=1489us miss=0  blocked: timing=1503
+== head_unit   sent=906     fwd=809     drop=97      alert=0     rtt p50=87us p99=255us max=354us miss=0  blocked: rate=97
+== door_ecu    sent=453     fwd=403     drop=50      alert=0     rtt p50=111us p99=287us max=306us miss=0  blocked: payload=50
+
+QGuard zero-trust CAN gateway   uptime 46.4s   mode ENFORCE
+phase   PROTECTING (4 ids profiled, 4 periodic)
+policy  vehicle-lockdown.policy  (5 groups, 5 ecus, default deny)
+sha256  7b0cda33bb31cb377b9e7ad7d1c3a1d3189a84528a91b3673d27cde6a0026f96
+frames  109244   forwarded 14945   alerted 0   dropped 94299
+decide  p50 1663 ns   p99 9215 ns   max 805542 ns   (cost of one decision)
+
+BLOCKED BY
+  unknown_ecu            0
+  identity             500
+  policy              5732
+  malformed              0
+  rate               84014
+  dup_producer        2500
+  timing              1503
+  payload               50
+
+GROUP              PASSED    DROPPED   LAT p50   LAT p99   LAT max
+powertrain           4529       1503      35us     143us     682us
+chassis              9057       3000      39us     159us     656us
+body                  403         50      47us     207us     235us
+infotainment          956      89746      17us     103us     509us
+diagnostics             0          0       0us       0us       0us
+qguardd: shutting down (0 connections refused by quota)
+
+Done. What to look for:
+  - brake_ecu final line: miss=0 and p99 RTT far below its 5 ms period
+  - every attack class appears under BLOCKED BY
+  - the stats header shows the SHA-256 of the policy actually enforced
+  - brake/engine/door lines show drop=0 outside their compromise windows
+    (head_unit drops during the flood are its own group budget being
+     exhausted by the attacker sharing it - by design)

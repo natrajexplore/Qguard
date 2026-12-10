@@ -501,15 +501,17 @@ The full demo is replayed through the engine using the real `vehicle.policy` and
 
 ### On QNX 8.0 (QEMU x86_64)
 
-> Fill in from your own run of `sh demo.sh`; the gateway measures all of these itself.
+Measured by the gateway itself in a full run of `sh demo.sh` (about 47 s, 109,244 frames). The SDP 8.0 `mkqnximage` QEMU image ran with 2 vCPUs and 1 GB RAM, under **software CPU emulation (QEMU TCG, no KVM)**, nested inside an Ubuntu VM. That makes these numbers a pessimistic upper bound; real hardware is much faster.
 
 | Metric | Value |
 |---|---|
-| brake_ecu RTT p50 / p99 / max, normal | _from final `brake_ecu` line_ |
-| brake_ecu RTT p99 during flood | _from `stats` after the flood step_ |
-| brake_ecu deadline misses (5 ms) | _`miss=`_ |
-| decision cost p50 / p99 | _`decide` line in `stats`_ |
-| frames blocked per attack class | _`BLOCKED BY` section_ |
+| brake_ecu RTT p50 / p99 / max, whole run | 87 µs / 255 µs / 1.57 ms (5 ms period) |
+| chassis (brake) latency p99 during the 83,000-frame flood | 159 µs (p50 39 µs) |
+| brake_ecu deadline misses (5 ms) | **0 of 9,057** frames, and no brake frame was dropped |
+| decision cost p50 / p99 | 1.7 µs / 9.2 µs (emulated CPU) |
+| frames blocked per attack class | rate 84,014 · policy 5,732 · dup_producer 2,500 · timing 1,503 · identity 500 · payload 50 |
+| drops of legitimate traffic | brake, engine, door: 0 outside their own compromise windows. head_unit: 97 rate drops during the flood, because the attacker shares its group budget (by design) |
+| audit trail | both control commands logged with kernel-attested pid/uid; reload of `/etc/passwd` refused |
 
 ## Quality and assurance
 
