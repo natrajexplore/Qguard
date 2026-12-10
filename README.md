@@ -10,6 +10,7 @@
 ![C11](https://img.shields.io/badge/language-C11-informational)
 ![targets](https://img.shields.io/badge/targets-x86__64%20%7C%20aarch64le-lightgrey)
 ![security review](https://img.shields.io/badge/security%20review-18%2F18%20fixed-brightgreen)
+[![verified on QNX 8.0](https://img.shields.io/badge/verified%20on-QNX%208.0%20target-success)](docs/demo-qnx800-qemu.log)
 
 **Every ECU is a QNX process. Every CAN frame is a message to the gateway.<br>Identity comes from the microkernel, never from the packet.**
 
@@ -21,6 +22,7 @@
 [SOC export](#soc-forwarder-toolsqg_soc_forwardpy) ·
 [Security](#hardening-the-gateway-itself) ·
 [Results](#verified-results) ·
+[Run on QNX](#running-on-qnx-80-step-by-step) ·
 [Roadmap](#roadmap)
 
 </div>
@@ -37,36 +39,39 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 <table>
 <tr>
 <td align="center"><b>8</b><br>checks per frame</td>
+<td align="center"><b>0 / 9,057</b><br>brake deadlines missed on QNX 8.0, during an 83k-frame flood</td>
+<td align="center"><b>94,299</b><br>attack frames blocked in one on-target run</td>
 <td align="center"><b>0</b><br>false positives in 22,437 normal frames</td>
 <td align="center"><b>7 / 7</b><br>attack classes detected</td>
-<td align="center"><b>3,861</b><br>unit checks</td>
-<td align="center"><b>~10 ns</b><br>decision cost per frame (host)</td>
+<td align="center"><b>3,863</b><br>unit checks</td>
 </tr>
 </table>
 
 | | |
 |---|---|
 | **Category** | Automotive & Mobility · also entering *Best Use of QNX-specific Technologies* |
-| **Runs on** | QNX 8.0 (QNX Everywhere) on QEMU x86_64; builds for aarch64le (Raspberry Pi 4) |
+| **Runs on** | QNX 8.0 (QNX Everywhere), verified on the SDP 8.0 QEMU x86_64 target ([run log](docs/demo-qnx800-qemu.log)) |
+| **Builds with** | SDP 8.0 `qcc` (gcc 12.2.0) for x86_64 and aarch64le (Raspberry Pi 4), 0 warnings with hardening flags on |
 | **Language** | C11, no dynamic allocation on the hot path |
 | **License** | [MIT](LICENSE) |
 
-### For jury members: a 5-minute review path
+### For jury members: a 6-step, 5-minute review path
 
 1. **See it pass.** The [CI badge](https://github.com/natrajexplore/Qguard/actions/workflows/ci.yml) at the top runs every test, sanitizer, fuzzer and analyzer on each push.
 2. **Read the core idea in code.** [`qnx/qguardd.c`](qnx/qguardd.c) `handle_frame()`: the kernel's `ConnectClientInfo` answer, not the frame, decides who the sender is.
 3. **Read the decision.** [`core/qg_engine.c`](core/qg_engine.c) `qg_engine_inspect()`: the eight checks, in order, in under 100 lines.
-4. **Check the evidence.** [Verified results](#verified-results) below, reproducible with `make host-test` on any Linux machine.
-5. **Check how it defends itself.** [`docs/CODE_REVIEW.md`](docs/CODE_REVIEW.md): 18 findings, each with a CWE, a fix and a regression test.
+4. **See it run on QNX.** [`docs/demo-qnx800-qemu.log`](docs/demo-qnx800-qemu.log) is the unedited output of `demo.sh` on a QNX 8.0 target: six attacks blocked, brake ECU 0 deadline misses.
+5. **Check the evidence.** [Verified results](#verified-results) below; the host half is reproducible with `make host-test` on any Linux machine.
+6. **Check how it defends itself.** [`docs/CODE_REVIEW.md`](docs/CODE_REVIEW.md): 18 findings, each with a CWE, a fix and a regression test.
 
 ---
 
 ## Contents
 
-- [For jury members: a 5-minute review path](#for-jury-members-a-5-minute-review-path)
+- [For jury members: a 6-step review path](#for-jury-members-a-6-step-5-minute-review-path)
 - [Why this problem](#why-this-problem) · [How QGuard compares](#how-qguard-compares)
 - [How it works](#how-it-works) · [Data flow](#end-to-end-data-flow) · [Design decisions](#design-decisions)
-- [Quick start](#quick-start)
+- [Quick start](#quick-start) · [Running on QNX 8.0, step by step](#running-on-qnx-80-step-by-step)
 - [Policy language](#policy-language)
 - [Operating the gateway](#operating-the-gateway) · [SOC forwarder](#soc-forwarder-toolsqg_soc_forwardpy)
 - [Threat model (STRIDE)](#threat-model-stride)
@@ -77,6 +82,7 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 - [Quality and assurance](#quality-and-assurance)
 - [Standards alignment](#standards-alignment)
 - [Repository layout](#repository-layout)
+- [Development history](#development-history)
 - [Limitations](#limitations-stated-plainly)
 - [Roadmap](#roadmap)
 - [FAQ](#faq)
@@ -212,7 +218,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and the i
 
 ```sh
 git clone https://github.com/natrajexplore/Qguard.git && cd Qguard
-make host-test     # 3,861 unit checks + full attack scenario replay
+make host-test     # 3,863 unit checks + full attack scenario replay
 ```
 
 **On QNX 8.0** (free non-commercial licence via [QNX Everywhere](https://qnx.software/en/developers/get-started/qnx-everywhere)):
@@ -221,18 +227,20 @@ make host-test     # 3,861 unit checks + full attack scenario replay
 source ~/qnx800/qnxsdp-env.sh
 make                                    # build/x86_64/{qguardd,ecu_sim,qg_attack}
 make deploy TARGET=<target-ip>          # copies binaries, policies and scripts to /tmp/qguard
-ssh root@<target-ip> 'cd /tmp/qguard && sh demo.sh'
+ssh root@<target-ip> 'cd /tmp/qguard && sh demo.sh'   # about a minute, fully scripted
 ```
+
+New to QNX, or no target yet? [Running on QNX 8.0, step by step](#running-on-qnx-80-step-by-step) goes from a blank Ubuntu machine to the demo, including the pitfalls we hit.
 
 <details>
 <summary><b>Full build and run guide</b></summary>
 
-**Tested configuration:** QNX SDP 8.0, Ubuntu 22.04/24.04 host, QEMU x86_64 target created by `mkqnximage`, toolchain `qcc -Vgcc_ntox86_64`.
+**Tested configuration:** QNX SDP 8.0 (Software Center 2.0.4, `qcc` gcc 12.2.0), Ubuntu 26.04 host in VMware Workstation, QEMU 10.2 x86_64 target created by `mkqnximage`, toolchain `qcc -Vgcc_ntox86_64`. The code uses only documented SDP 8.0 APIs, so other supported Ubuntu LTS hosts work the same way.
 
 #### 1. Host tests
 
 ```sh
-make host-test     # 3,861 unit checks + full attack scenario replay
+make host-test     # 3,863 unit checks + full attack scenario replay
 make soak          # the scenario under 300 random jitter seeds
 make check         # host-test + ASan/UBSan on every test + 200k-case fuzz run
 make analyze       # gcc -fanalyzer + cppcheck
@@ -263,11 +271,102 @@ mkqnximage --run          # the console prints the target's IP address
 ```sh
 make deploy TARGET=<target-ip>
 ssh root@<target-ip>
-cd /tmp/qguard && sh demo.sh            # ~90 s, fully scripted
+cd /tmp/qguard && sh demo.sh            # about a minute, fully scripted
 ```
 
 In a second ssh session, `sh /tmp/qguard/qgtop.sh` shows a live dashboard.
 
+</details>
+
+## Running on QNX 8.0, step by step
+
+This is the exact path used to produce the [on-target results](#on-qnx-80-qemu-x86_64), from a fresh Ubuntu machine (a VM is fine).
+
+<details>
+<summary><b>1. Install the SDP 8.0 (once)</b></summary>
+
+1. Claim the free non-commercial licence through [QNX Everywhere](https://qnx.software/en/developers/get-started/qnx-everywhere) with your myQNX account.
+2. Download **QNX Software Center for Linux** (`qnx-setup-*.run`) and install it: `chmod +x qnx-setup-*.run && ./qnx-setup-*.run`.
+3. Install SDP 8.0 with the GUI, or headless with the command-line tool:
+
+```sh
+CLT=~/qnx/qnxsoftwarecenter/qnxsoftwarecenter_clt
+$CLT -myqnx.user <email> -myqnx.password <password> -addLicenseKey <your-key>   # activates it on this machine
+$CLT -myqnx.user <email> -myqnx.password <password> -mirrorBaseline com.qnx.qnx800
+$CLT -myqnx.user <email> -myqnx.password <password> -destination ~/qnx800 -installBaseline com.qnx.qnx800
+```
+
+`-syncLicenseKeys` alone lists the key but does not activate it; if the install says *License key is not activated*, run `-addLicenseKey`.
+</details>
+
+<details>
+<summary><b>2. Build QGuard and the target image</b></summary>
+
+```sh
+sudo apt install -y qemu-system-x86 qemu-utils     # QEMU for the target
+source ~/qnx800/qnxsdp-env.sh
+git clone https://github.com/natrajexplore/Qguard.git && cd Qguard
+make && make ARCH=aarch64le                        # both should finish with no warnings
+
+mkdir -p ~/qnx-vm && cd ~/qnx-vm
+test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident=$HOME/.ssh/id_ed25519.pub --python=yes --build
+```
+
+`--ssh-ident` enables key-based root login on the target; `--python=yes` lets the SOC forwarder run on it.
+</details>
+
+<details>
+<summary><b>3. Boot the target</b></summary>
+
+If your Linux machine has working KVM, `mkqnximage --run` is all you need (run `check-net` once if it asks).
+
+If Linux itself runs in a VM, start QNX without KVM instead. This needs no root and no bridge setup:
+
+```sh
+cd ~/qnx-vm
+qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 2 -m 1G \
+  -kernel output/ifs.bin -drive file=output/disk-qemu.vmdk,if=ide \
+  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0 \
+  -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
+  -serial file:output/qemu.out -display none -daemonize -pidfile output/qemu.pid
+```
+
+Then give the target a name, so `make deploy` and `ssh` reach it through the forwarded port. Add this to `~/.ssh/config`:
+
+```
+Host qnx-target
+    HostName 127.0.0.1
+    Port 2222
+    User root
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+```
+
+The target is up when `ssh qnx-target uname -sr` prints `QNX 8.0.0` (about 30 s). Stop it with `kill $(cat output/qemu.pid)`.
+</details>
+
+<details>
+<summary><b>4. Deploy and run</b></summary>
+
+```sh
+cd ~/Qguard
+make deploy TARGET=qnx-target
+ssh qnx-target 'cd /tmp/qguard && sh demo.sh' | tee demo.log
+ssh -t qnx-target 'sh /tmp/qguard/qgtop.sh'       # live dashboard, in a second terminal
+```
+</details>
+
+<details>
+<summary><b>Troubleshooting</b></summary>
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The Linux VM freezes when QEMU starts | Nested KVM: Linux runs in VMware on Windows with Hyper-V or Memory Integrity on | Boot without KVM (step 3). Results stay correct; only timing figures get slower. |
+| `qemu-bridge-helper not setuid`, or `access denied by acl file` | QEMU bridge networking is not set up | Run `mkqnximage`'s `check-net` script with sudo, make sure `/etc/qemu/bridge.conf` contains `allow virbr0`, or use user-mode networking (step 3) |
+| `License key is not activated` during the SDP install | The key was synced but not activated on this machine | `qnxsoftwarecenter_clt ... -addLicenseKey <key>` |
+| `world-writable policy refused` or `group-writable policy refused` | The policy file can be modified by non-root users | `chmod 0644 *.policy` (`make deploy` does this) |
+| `Permission denied (publickey)` to the target | Image built without your key | Rebuild with `--ssh-ident=$HOME/.ssh/id_ed25519.pub` |
 </details>
 
 ## Policy language
@@ -330,27 +429,40 @@ default deny
 
 ### What `stats` looks like
 
-Genuine output of the engine's renderer after a short replay (normal traffic, then a flood, a spoof and an injection):
+Unedited output from the QNX 8.0 target at the end of `demo.sh`, after six attacks and a live policy swap:
 
 ```
-QGuard zero-trust CAN gateway   uptime 20.0s   mode ENFORCE
+QGuard zero-trust CAN gateway   uptime 46.4s   mode ENFORCE
 phase   PROTECTING (4 ids profiled, 4 periodic)
-policy  vehicle.policy  (5 groups, 5 ecus, default deny)
-sha256  94455f68ae5882d8aea193dfde182f44555778b61635e89965bd23bc1664066f
-frames  7725   forwarded 6607   alerted 0   dropped 1118
+policy  vehicle-lockdown.policy  (5 groups, 5 ecus, default deny)
+sha256  7b0cda33bb31cb377b9e7ad7d1c3a1d3189a84528a91b3673d27cde6a0026f96
+frames  109244   forwarded 14945   alerted 0   dropped 94299
+decide  p50 1663 ns   p99 9215 ns   max 805542 ns   (cost of one decision)
 
 BLOCKED BY
   unknown_ecu            0
-  identity              40
-  policy                40
+  identity             500
+  policy              5732
   malformed              0
-  rate                 988
-  dup_producer          50
-  timing                 0
-  payload                0
+  rate               84014
+  dup_producer        2500
+  timing              1503
+  payload               50
+
+GROUP              PASSED    DROPPED   LAT p50   LAT p99   LAT max
+powertrain           4529       1503      35us     143us     682us
+chassis              9057       3000      39us     159us     656us
+body                  403         50      47us     207us     235us
+infotainment          956      89746      17us     103us     509us
+diagnostics             0          0       0us       0us       0us
 ```
 
-On the target, `stats` also shows the decision cost (`decide p50/p99/max`, timed with `ClockCycles()`) and per-group latency histograms. Those are measured only by the QNX build, so they are left out of this host sample.
+How to read it:
+
+- **`sha256`** is the digest of the policy actually being enforced. It changed mid-run because the demo hot-swapped to the lockdown policy.
+- **`decide`** is the cost of one decision, timed with `ClockCycles()`. This run used an emulated CPU (see [results](#on-qnx-80-qemu-x86_64)), so real hardware is faster.
+- **`chassis` PASSED 9057 / DROPPED 3000**: every genuine brake frame went through. The 3,000 drops are attackers posing as the brake ECU: 500 caught by `identity`, 2,500 by `dup_producer`.
+- **`infotainment` DROPPED 89746**: the head unit's flood, ID scan and spoofed brake IDs, stopped by its group's allow-list and rate budget.
 
 ### Control commands
 
@@ -468,18 +580,32 @@ A security gateway is itself an attack target, so QGuard defends its own surface
 
 ## Demo walkthrough (`scripts/demo.sh`)
 
-| Step | What happens | What QGuard should show |
-|---|---|---|
-| Learn | 4 ECUs at 5/10/100/50 ms, priorities 40/30/15/12 | `PROTECTING (4 ids profiled, 4 periodic)` |
-| Flood | Head unit floods at max rate, prio 10 | `rate` drops; brake p99 latency unchanged |
-| Spoof | Head unit sends the brake id, then claims to *be* the brake ECU | `policy` + `identity` drops |
-| Inject | Second process with the brake ECU's uid sends brake frames | `dup_producer` drops |
-| Scan | Head unit sweeps all 2,048 identifiers | `policy` + `rate` drops |
-| Fuzz | Door ECU firmware "compromised" (SIGUSR1): random payloads | `payload` drops |
-| Burst | Engine ECU firmware injects 3 extra frames per period | `timing` drops |
-| Evidence | Events read as text and as JSON Lines | first-occurrence records survive the flood |
-| Lockdown | Policy swapped at runtime via `/dev/qguard/control` | `ok: policy reloaded`, no restart |
-| Refusal | `reload /etc/passwd` | refused: outside the policy directory |
+The right-hand column is what the gateway reported on the QNX 8.0 target ([full log](docs/demo-qnx800-qemu.log)).
+
+| Step | What happens | What QGuard should show | Measured on QNX 8.0 |
+|---|---|---|---|
+| Learn | 4 ECUs at 5/10/100/50 ms, priorities 40/30/15/12 | `PROTECTING (4 ids profiled, 4 periodic)` | after 15 s: 4,630 frames, 0 drops |
+| Flood | Head unit floods at max rate, prio 10 | `rate` drops; brake p99 latency unchanged | 83,165 of 83,296 dropped; chassis p99 159 µs |
+| Spoof | Head unit sends the brake id, then claims to *be* the brake ECU | `policy` + `identity` drops | 1,000 / 1,000 dropped (500 + 500) |
+| Inject | Second process with the brake ECU's uid sends brake frames | `dup_producer` drops | 2,500 / 2,500 dropped |
+| Scan | Head unit sweeps all 2,048 identifiers | `policy` + `rate` drops | 5,984 of 6,000 dropped; the rest were head-unit ids within budget |
+| Fuzz | Door ECU firmware "compromised" (SIGUSR1): random payloads | `payload` drops | 50 dropped |
+| Burst | Engine ECU firmware injects 3 extra frames per period | `timing` drops | 1,503 dropped |
+| Evidence | Events read as text and as JSON Lines | first-occurrence records survive the flood | events carry kernel pid/uid and the policy SHA-256 |
+| Lockdown | Policy swapped at runtime via `/dev/qguard/control` | `ok: policy reloaded`, no restart | reloaded, new SHA-256 shown, command audited |
+| Refusal | `reload /etc/passwd` | refused: outside the policy directory | refused and audited; previous policy kept |
+
+An excerpt of the run, as it appears on the target console:
+
+```
+qguardd: dropped spawn/fork/pathspace/setuid/setgid/io/irq/physmem abilities
+brake_ecu: pid 831511 uid 2002 prio 40 -> id 0x0A0 every 5.0 ms (deadline 5.0 ms)
+== atk-flood   sent=83296   fwd=131     drop=83165   ...  blocked: rate=83165
+== atk-spoof   sent=1000    fwd=0       drop=1000    ...  blocked: identity=500 policy=500
+== atk-inject  sent=2500    fwd=0       drop=2500    ...  blocked: dup_producer=2500
+qguardd: audit: pid=1159189 uid=0 cmd="reload /etc/passwd" -> error: reload rejected, previous policy kept: outside the policy directory
+== brake_ecu   sent=9057    fwd=9057    drop=0       alert=0     rtt p50=87us p99=255us max=1570us miss=0
+```
 
 ## Verified results
 
@@ -519,7 +645,7 @@ Every push runs the same checks in [GitHub Actions](.github/workflows/ci.yml), w
 
 | Layer | Tooling | Status |
 |---|---|---|
-| Unit tests | `tests/test_core.c`: 3,861 checks, including a regression test for every review finding | 0 failures |
+| Unit tests | `tests/test_core.c`: 3,863 checks, including a regression test for every review finding | 0 failures |
 | End-to-end | `tests/test_scenario.c`: the full attack replay above | passed |
 | Memory and UB safety | AddressSanitizer + UndefinedBehaviorSanitizer on every test | clean |
 | Robustness | `tests/test_fuzz.c`: 200k randomized policy/frame cases per run, invariants checked after every frame | all invariants held |
@@ -604,7 +730,7 @@ SecOC authenticates frames with keys held by each ECU. That protects the bus, bu
 <details>
 <summary><b>Does the gateway add latency to safety traffic?</b></summary>
 
-The decision itself costs tens of nanoseconds and runs at the sender's priority thanks to priority inheritance, so a low-priority flood cannot delay the brake ECU. The demo measures the brake ECU's round-trip time and deadline misses during the flood so you can see this on the target.
+Very little. A decision costs about 10 ns on a modern host CPU and runs at the sender's priority thanks to priority inheritance, so a low-priority flood cannot delay the brake ECU. On the QNX 8.0 target, even on an emulated CPU, the brake ECU's round trip stayed at 87 µs median and 255 µs p99 against its 5 ms period. During an 83,000-frame flood, the gateway latency p99 for the brake ECU's group was 159 µs, and the run had 0 deadline misses in 9,057 brake frames.
 </details>
 
 <details>
@@ -617,6 +743,18 @@ The learned checks (timing and payload) would treat that traffic as normal. The 
 <summary><b>Can I try it without a QNX licence?</b></summary>
 
 Yes: `make host-test` runs the full engine, the unit tests and the attack replay on Linux or macOS. Running the gateway itself needs QNX 8.0, which is free for non-commercial use through QNX Everywhere.
+</details>
+
+<details>
+<summary><b>Has this actually run on QNX, or only on Linux?</b></summary>
+
+Both. The portable engine is tested on Linux in CI. The QNX programs are built with the SDP 8.0 `qcc` for x86_64 and aarch64le, and the full demo has been run on a QNX 8.0 target: see the [on-target results](#on-qnx-80-qemu-x86_64) and the unedited [run log](docs/demo-qnx800-qemu.log). Running the QNX binaries is also what exposed the last bug fixed (a stray character in audit records).
+</details>
+
+<details>
+<summary><b>Why does the brake ECU's group show 3,000 drops if no brake frame was dropped?</b></summary>
+
+Those frames came from attackers that claimed to be the brake ECU, so they are counted against its group: 500 from the head unit masquerading as it (dropped by `identity`) and 2,500 from a rogue process running under its uid (dropped by `dup_producer`). The brake ECU's own line shows `sent=9057 fwd=9057 drop=0`.
 </details>
 
 ## Glossary
@@ -644,6 +782,13 @@ Yes: `make host-test` runs the full engine, the unit tests and the attack replay
 ## Development history
 
 QGuard was created from scratch for the QNX Global Hackathon, between November 2 and December 15, 2026.
+
+| Milestone | What it added |
+|---|---|
+| Core gateway | Portable 8-check engine, policy language, schedule-grid timing detector, QNX gateway, resource manager, ECU and attacker simulators |
+| Independent review | 18 code and security findings, all fixed, each with a regression test ([`docs/CODE_REVIEW.md`](docs/CODE_REVIEW.md)) |
+| SOC integration | JSON Lines event export and the Python SOC forwarder |
+| On-target verification | Built with the real SDP 8.0 toolchain (0 warnings), full demo run on a QNX 8.0 target, measured results published |
 
 ## License
 

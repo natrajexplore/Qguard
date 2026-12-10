@@ -41,7 +41,7 @@ The demo runs four ECUs at realistic periods and priorities, then attacks them s
 
 ### How I built it
 
-- **Portable C11 core** (`core/`): policy parser, the 8-check engine, learning, and the schedule-grid detector. It has no QNX dependencies, so it is unit-tested on the host: 3,861 checks, a full attack-scenario replay, ASan/UBSan, fuzzing and static analysis in CI.
+- **Portable C11 core** (`core/`): policy parser, the 8-check engine, learning, and the schedule-grid detector. It has no QNX dependencies, so it is unit-tested on the host: 3,863 checks, a full attack-scenario replay, ASan/UBSan, fuzzing and static analysis in CI.
 - **Hardened like the security product it is**: flood-proof event log, connection quotas, SHA-256 policy attestation and pinning, confined and audited reloads, strict input grammar, optional unprivileged run-as and opaque verdicts. See `SECURITY.md`.
 - **QNX layer** (`qnx/`): the gateway (`name_attach`, `MsgReceive`, `ConnectClientInfo`, disconnect pulses, timer pulses, `mlockall`, `procmgr_ability`), a resource manager for `/dev/qguard`, an ECU simulator with drift-free `clock_nanosleep(TIMER_ABSTIME)` scheduling, and an attack tool.
 - **Built and run** with QNX SDP 8.0 from QNX Everywhere, `qcc`, VS Code with the QNX Toolkit, and a `mkqnximage` QEMU x86_64 target.
