@@ -18,6 +18,7 @@
 [How it works](#how-it-works) ·
 [Quick start](#quick-start) ·
 [Policy](#policy-language) ·
+[Integrate an ECU](#connect-your-own-ecu) ·
 [Operations](#operating-the-gateway) ·
 [SOC export](#soc-forwarder-toolsqg_soc_forwardpy) ·
 [Security](#hardening-the-gateway-itself) ·
@@ -39,9 +40,9 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 <table>
 <tr>
 <td align="center"><b>8</b><br>checks per frame</td>
-<td align="center"><b>0 / 9,057</b><br>brake deadlines missed on QNX 8.0, during an 83k-frame flood</td>
+<td align="center"><b>0 / 9,057</b><br>brake deadlines missed on QNX 8.0, in a run with an 83k-frame flood</td>
 <td align="center"><b>94,299</b><br>attack frames blocked in one on-target run</td>
-<td align="center"><b>0</b><br>false positives in 22,437 normal frames</td>
+<td align="center"><b>0</b><br>false positives in 22,437 normal frames (host replay)</td>
 <td align="center"><b>7 / 7</b><br>attack classes detected</td>
 <td align="center"><b>3,863</b><br>unit checks</td>
 </tr>
@@ -70,10 +71,11 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 
 - [For jury members: a 6-step review path](#for-jury-members-a-6-step-5-minute-review-path)
 - [Why this problem](#why-this-problem) · [How QGuard compares](#how-qguard-compares)
-- [How it works](#how-it-works) · [Data flow](#end-to-end-data-flow) · [Design decisions](#design-decisions)
-- [Quick start](#quick-start) · [Running on QNX 8.0, step by step](#running-on-qnx-80-step-by-step)
-- [Policy language](#policy-language)
-- [Operating the gateway](#operating-the-gateway) · [SOC forwarder](#soc-forwarder-toolsqg_soc_forwardpy)
+- [How it works](#how-it-works) · [Data flow](#end-to-end-data-flow) · [One attack, step by step](#one-attack-step-by-step) · [Design decisions](#design-decisions)
+- [Quick start](#quick-start) · [Make targets](#make-targets) · [Running on QNX 8.0, step by step](#running-on-qnx-80-step-by-step)
+- [Policy language](#policy-language) · [Fixed limits](#fixed-limits)
+- [Connect your own ECU](#connect-your-own-ecu)
+- [Operating the gateway](#operating-the-gateway) · [Responding to an event](#responding-to-an-event) · [SOC forwarder](#soc-forwarder-toolsqg_soc_forwardpy)
 - [Threat model (STRIDE)](#threat-model-stride)
 - [Hardening the gateway itself](#hardening-the-gateway-itself)
 - [Where QNX is used](#where-qnx-is-used-for-reviewers)
@@ -82,12 +84,12 @@ On a real CAN bus neither is possible: any node can transmit any identifier, and
 - [Quality and assurance](#quality-and-assurance)
 - [Standards alignment](#standards-alignment)
 - [Repository layout](#repository-layout)
-- [Development history](#development-history)
 - [Limitations](#limitations-stated-plainly)
 - [Roadmap](#roadmap)
 - [FAQ](#faq)
 - [Glossary](#glossary)
 - [Contributing and security](#contributing-and-security)
+- [Development history](#development-history)
 
 ---
 
@@ -130,7 +132,7 @@ These approaches complement each other. QGuard's precondition is that ECU functi
 
 - **Synchronous message passing** replaces the shared bus. A sender blocks until the gateway replies, so back-pressure is natural and there is no medium to flood.
 - **Priority-ordered receive with priority inheritance.** The brake ECU's frames (prio 40) are served ahead of a prio-10 flood, and the gateway runs at the sender's priority while it handles them.
-- **Telemetry and control are plain files**, served by a low-priority resource-manager thread that can never delay the decision path.
+- **Telemetry and control are plain files**, served by a low-priority resource-manager thread. It holds the engine lock only long enough to copy a snapshot, then formats the text outside it. The lock uses priority inheritance, so medium-priority work cannot prolong that copy while a brake frame waits.
 
 ### End-to-end data flow
 
@@ -145,7 +147,7 @@ sequenceDiagram
     participant S as Vehicle SOC
     ECU->>K: MsgSend(frame)
     K->>G: MsgReceive (highest priority first)
-    G->>K: ConnectClientInfo()
+    G->>K: ConnectClientInfo() (first frame on a connection, then cached)
     K-->>G: uid, pid (cannot be forged by the sender)
     G->>G: qg_engine_inspect(): 8 checks, fixed tables
     G-->>ECU: MsgReply(FWD / ALERT / DROP)
@@ -155,7 +157,7 @@ sequenceDiagram
     F->>S: HTTPS batch / syslog (signed, deduplicated)
 ```
 
-The decision path (steps 1 to 6) never waits on telemetry or the network: the resource manager runs at a lower priority, and the forwarder is a separate process that only reads a file.
+The decision path (steps 1 to 6) never waits on text formatting, file I/O or the network. The only thing it shares with telemetry is one short lock for the snapshot copy, and the forwarder is a separate process that only reads a file.
 
 ### The decision pipeline
 
@@ -163,8 +165,8 @@ The decision path (steps 1 to 6) never waits on telemetry or the network: the re
 flowchart LR
     F([frame + kernel uid/pid]) --> C1{unknown_ecu}
     C1 -->|ok| C2{identity}
-    C2 -->|ok| C3{policy}
-    C3 -->|ok| C4{malformed}
+    C2 -->|ok| C3{malformed}
+    C3 -->|ok| C4{policy}
     C4 -->|ok| C5{rate}
     C5 -->|ok| C6{dup_producer}
     C6 -->|ok| C7{timing}
@@ -178,14 +180,41 @@ flowchart LR
 |---|-------|---------|-------------|
 | 1 | `unknown_ecu` | sender not in the policy | always drop |
 | 2 | `identity` | kernel uid ≠ uid bound to the claimed ECU (masquerade) | always drop |
-| 3 | `policy` | CAN id outside the sender group's allow-list (spoofing) | always drop |
-| 4 | `malformed` | dlc > 8, id > 0x7FF | always drop |
+| 3 | `malformed` | dlc > 8, id > 0x7FF | always drop |
+| 4 | `policy` | CAN id outside the sender group's allow-list (spoofing) | always drop |
 | 5 | `rate` | ECU or group token bucket exhausted (DoS / flooding) | always drop |
 | 6 | `dup_producer` | a second process producing an id another process owns | always drop |
 | 7 | `timing` | an extra frame inside a periodic id's schedule slot (injection) | drop (enforce) / alert (monitor, or a group with `timing=alert`) |
 | 8 | `payload` | dlc or bytes outside the learned envelope (fuzzing) | drop (enforce) / alert (monitor) |
 
 Checks 1–6 are deterministic policy. Checks 7–8 come from a model learned in a configurable window after start-up. All eight run in bounded time over fixed tables, with no allocation on the hot path. The order matters: `rate` runs before `dup_producer`, so a flood can never take ownership of an identifier.
+
+### One attack, step by step
+
+The head unit is compromised and tries to send a brake frame. What happens depends on how it lies:
+
+| The attacker... | What the kernel tells the gateway | Verdict |
+|---|---|---|
+| sends brake id `0x0A0` as itself (ECU 4) | uid 4004, which matches ECU 4 | `policy`: infotainment may only send `0x500-0x5FF` |
+| claims to *be* the brake ECU (ECU 2) | uid 4004, but ECU 2 is bound to uid 2002 | `identity` |
+| gets code running under uid 2002 and sends `0x0A0` | uid 2002, but a different pid from the process that owns `0x0A0` | `dup_producer` |
+| takes over the brake process itself and adds extra frames | the right uid and the right pid | `timing`: a second frame in an occupied slot |
+| takes over the brake process and changes the data | the right uid and the right pid | `payload`, if the bytes leave the learned envelope |
+
+Each step needs a deeper compromise than the one before. The first three are decided by kernel facts and policy alone. Only the last two rely on learned behaviour, and those have the limits listed [below](#limitations-stated-plainly).
+
+### Gateway phases
+
+```mermaid
+stateDiagram-v2
+    [*] --> LEARNING: start with a learning window
+    [*] --> PROTECTING: start with -l 0, no learned checks
+    LEARNING --> PROTECTING: window ends
+    PROTECTING --> LEARNING: learn command
+    PROTECTING --> PROTECTING: reload swaps policy, keeps learned models
+```
+
+Checks 1–6 are active in **both** phases. Checks 7–8 start when learning ends. `learn` discards every learned model and trusts the traffic it sees, so run it on a clean bench rather than in response to an incident.
 
 ### The timing detector
 
@@ -209,7 +238,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and the i
 | Per-ECU budget before the group budget | A compromised ECU spends its own budget, never its neighbours'. |
 | Schedule grid instead of an interval rule | Late-then-on-time frames are normal under load; only an extra frame in an occupied slot is an injection. |
 | Fail closed | A policy with any error is rejected whole, and the default is deny. |
-| Telemetry through a low-priority resource manager | Operators use `cat` and `echo`, and reading stats can never delay a brake frame. |
+| Telemetry through a low-priority resource manager | Operators use `cat` and `echo`. Formatting happens outside the engine lock, so a brake frame waits for at most one snapshot copy. |
 | Portable C11 core, thin QNX layer | The decision logic is tested on any host, under sanitizers and fuzzers, in CI. |
 
 ## Quick start
@@ -232,51 +261,22 @@ ssh root@<target-ip> 'cd /tmp/qguard && sh demo.sh'   # about a minute, fully sc
 
 New to QNX, or no target yet? [Running on QNX 8.0, step by step](#running-on-qnx-80-step-by-step) goes from a blank Ubuntu machine to the demo, including the pitfalls we hit.
 
-<details>
-<summary><b>Full build and run guide</b></summary>
+### Make targets
 
-**Tested configuration:** QNX SDP 8.0 (Software Center 2.0.4, `qcc` gcc 12.2.0), Ubuntu 26.04 host in VMware Workstation, QEMU 10.2 x86_64 target created by `mkqnximage`, toolchain `qcc -Vgcc_ntox86_64`. The code uses only documented SDP 8.0 APIs, so other supported Ubuntu LTS hosts work the same way.
+| Command | What it does | Needs |
+|---|---|---|
+| `make host-test` | 3,863 unit checks + full attack scenario replay | gcc or clang |
+| `make check` | `host-test` + ASan/UBSan on every test + 200k-case fuzz run | gcc or clang |
+| `make soak` | the scenario under 300 random jitter seeds | gcc or clang |
+| `make analyze` | `gcc -fanalyzer`, plus cppcheck if installed | gcc |
+| `make fuzz-libfuzzer` | builds the coverage-guided fuzzer; run it with `./build/fuzz/qg_fuzz -max_total_time=60` | clang |
+| `make py-test` | 29 SOC forwarder tests | Python 3.8+ |
+| `make` | x86_64 binaries in `build/x86_64/` | SDP 8.0 |
+| `make ARCH=aarch64le` | Raspberry Pi 4 and other aarch64 boards | SDP 8.0 |
+| `make deploy TARGET=<ip>` | builds, then copies binaries, policies and scripts to `/tmp/qguard` | SDP 8.0, ssh access |
+| `make HARDEN= HARDEN_LD=` | builds without the hardening flags, only if a toolchain rejects them | SDP 8.0 |
 
-#### 1. Host tests
-
-```sh
-make host-test     # 3,863 unit checks + full attack scenario replay
-make soak          # the scenario under 300 random jitter seeds
-make check         # host-test + ASan/UBSan on every test + 200k-case fuzz run
-make analyze       # gcc -fanalyzer + cppcheck
-make fuzz-libfuzzer && ./build/fuzz/qg_fuzz -max_total_time=60   # needs clang
-```
-
-#### 2. Build for QNX
-
-```sh
-source ~/qnx800/qnxsdp-env.sh
-make                      # x86_64  -> build/x86_64/{qguardd,ecu_sim,qg_attack}
-make ARCH=aarch64le       # Raspberry Pi 4 and other aarch64 boards
-make HARDEN= HARDEN_LD=   # only if your toolchain rejects the hardening flags
-```
-
-In VS Code with the [QNX Toolkit](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.qnxtoolkit.user_guide/topic/quickstart_guide.html), the same targets are available as tasks (`.vscode/tasks.json`).
-
-#### 3. Start a QEMU target
-
-```sh
-mkdir -p ~/qnx-vm && cd ~/qnx-vm
-mkqnximage --type=qemu --arch=x86_64 --build
-mkqnximage --run          # the console prints the target's IP address
-```
-
-#### 4. Deploy and run the demo
-
-```sh
-make deploy TARGET=<target-ip>
-ssh root@<target-ip>
-cd /tmp/qguard && sh demo.sh            # about a minute, fully scripted
-```
-
-In a second ssh session, `sh /tmp/qguard/qgtop.sh` shows a live dashboard.
-
-</details>
+**Tested configuration:** QNX SDP 8.0 (Software Center 2.0.4, `qcc` gcc 12.2.0), Ubuntu 26.04 host in VMware Workstation, QEMU 10.2 x86_64 target created by `mkqnximage`. In VS Code with the [QNX Toolkit](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.qnxtoolkit.user_guide/topic/quickstart_guide.html), the same targets are available as tasks (`.vscode/tasks.json`).
 
 ## Running on QNX 8.0, step by step
 
@@ -401,6 +401,94 @@ default deny
 - **Strict grammar.** Numbers are decimal or `0x` hex (no ambiguous octal). Options may come in any order, and each may appear only once. A file with any error is rejected as a whole and nothing from it is enforced.
 - **Two policies ship:** `vehicle.policy` for normal driving and `vehicle-lockdown.policy` for a hot-swap during an incident.
 
+### Fixed limits
+
+All tables are sized at compile time, so memory use does not grow with traffic.
+
+| Limit | Value | Defined in |
+|---|---|---|
+| Security groups / ECUs per policy | 16 / 64 | `core/qg_policy.h` |
+| ECU ids / CAN ids | 0–255 / 0x000–0x7FF | `core/qg_policy.h` |
+| Group and ECU names | 23 characters: letters, digits, `_`, `-` | `core/qg_policy.h` |
+| Policy file size | 16 KiB | `core/qg_policy.h` |
+| Rate burst | 100 ms of the configured rate, at least 1 frame | `core/qg_engine.c` |
+| Event ring | 64 entries after coalescing, plus the first event of each reason | `core/qg_engine.h` |
+| Client connections | 256 in total, 8 per uid, 16 shared by uids not in the policy | `qnx/qguardd.c` |
+| Open telemetry handles | 32 | `qnx/qg_resmgr.c` |
+
+A group or ECU without `rate=` is not rate-limited. In the reference policy that is deliberate for powertrain and chassis: a misconfigured budget must never drop a brake frame.
+
+## Connect your own ECU
+
+Adding an ECU takes one policy change and a few lines of C. This example adds a tyre-pressure ECU.
+
+**1. Describe it in the policy.** Bind it to a uid no other process uses:
+
+```
+ecu    6     chassis        tpms_ecu     uid=2006   rate=20
+```
+
+The `chassis` group already allows `0x080-0x0FF`, so an id such as `0x0B0` needs no new `allow` line.
+
+**2. Try it with the simulator** before writing any code. Copy the edited policy to the target, then run there, as root:
+
+```sh
+echo "reload vehicle.policy" > /dev/qguard/control && cat /dev/qguard/control
+./ecu_sim -n tpms_ecu -e 6 -i 0x0B0 -t 100 -p 15 -u 2006 -s 10
+```
+
+**3. Send frames from your process.** [`qnx/qg_client.h`](qnx/qg_client.h) wraps the QNX calls:
+
+```c
+#include "qg_client.h"
+
+int main(void)
+{
+    if (qgc_become(15, 2006) != 0)          /* priority, then an irreversible uid drop */
+        return 1;
+    int coid = qgc_connect();               /* name_open("qguard"), with retries */
+    if (coid == -1)
+        return 1;
+
+    qg_client_stats_t st = { 0 };
+    qg_msg_frame_t m = { .ecu_id = 6, .can_id = 0x0B0, .dlc = 8 };
+    qg_msg_reply_t r;
+
+    /* fill m.data, then send; the call returns once the gateway has decided */
+    if (qgc_send(coid, &m, &r, &st, 0) == 0 && r.action == QG_ACT_DROP)
+        fprintf(stderr, "dropped: %s\n", qg_reason_str(r.reason));
+
+    name_close(coid);
+    return 0;
+}
+```
+
+Build it the way the `Makefile` builds `ecu_sim`. Start it as root, so it can set its priority and drop to its own uid.
+
+**4. Teach the gateway its rhythm.** A new id has no learned model, so only the six deterministic checks apply to it. On a clean bench, with every ECU running, send `learn 15` to add timing and payload protection.
+
+<details>
+<summary><b>Wire protocol</b> (<code>include/qguard_proto.h</code>)</summary>
+
+Each frame is one `MsgSend()` of a `qg_msg_frame_t`, answered by one `qg_msg_reply_t`.
+
+| Request field | Type | Trusted? |
+|---|---|---|
+| `type`, `version` | `uint16_t` ×2 | checked: `QG_MSG_FRAME`, version 1 |
+| `ecu_id` | `uint16_t` | no: a claim, checked against the kernel's uid |
+| `can_id`, `dlc`, `data[8]` | `uint16_t`, `uint8_t`, bytes | no: validated by the pipeline |
+| `seq` | `uint32_t` | no: not used for decisions |
+| `tx_ns` | `uint64_t` | no: latency telemetry only, and only once identity is proven |
+
+| Reply field | Meaning |
+|---|---|
+| `action` | 0 forward, 1 alert (forwarded but flagged), 2 drop |
+| `reason` | index of the check that fired, 0 = ok; -1 for any drop when the gateway runs with `-Q` |
+| `gw_ns` | time from send to verdict, in nanoseconds |
+
+`MsgSend()` itself fails with `EINVAL` if the size or version is wrong, and with `EAGAIN` if the connection was refused by a quota.
+</details>
+
 ## Operating the gateway
 
 ### `qguardd` options
@@ -462,7 +550,7 @@ How to read it:
 - **`sha256`** is the digest of the policy actually being enforced. It changed mid-run because the demo hot-swapped to the lockdown policy.
 - **`decide`** is the cost of one decision, timed with `ClockCycles()`. This run used an emulated CPU (see [results](#on-qnx-80-qemu-x86_64)), so real hardware is faster.
 - **`chassis` PASSED 9057 / DROPPED 3000**: every genuine brake frame went through. The 3,000 drops are attackers posing as the brake ECU: 500 caught by `identity`, 2,500 by `dup_producer`.
-- **`infotainment` DROPPED 89746**: the head unit's flood, ID scan and spoofed brake IDs, stopped by its group's allow-list and rate budget.
+- **`infotainment` DROPPED 89746**: the head unit's flood, ID scan and spoofed brake IDs, stopped by its group's allow-list and its own rate budget (`rate=30` on the `ecu` line).
 
 ### Control commands
 
@@ -478,16 +566,34 @@ cat /dev/qguard/control                            # result of the last command
 
 Every command is audited with the kernel-attested pid and uid of whoever issued it.
 
+### Responding to an event
+
+| Reason in `events` | What it usually means | First thing to do |
+|---|---|---|
+| `unknown_ecu` | a process claims an ECU id that is not in the policy | identify the `pid` and `uid`; if the ECU is legitimate, add it to the policy |
+| `identity` | one process is posing as another ECU | treat the process with that `pid` as compromised; the frames are already blocked |
+| `policy` | an ECU sent an id outside its role, or is scanning | one id repeated suggests a policy gap; many ids in a row suggest a scan |
+| `malformed` | an invalid dlc or id | check the sender's software version |
+| `rate` | a flood, or a budget set too low | check the repeat count and which ECU owns the budget |
+| `dup_producer` | a second process is producing an owned id | look for two processes with the same uid; also check for an old instance that never exited |
+| `timing` | extra frames inside a periodic stream | suspect the ECU's own firmware; if its schedule was changed on purpose, re-learn on a bench |
+| `payload` | data outside the learned range | suspect the ECU's firmware, or a signal range that never appeared during learning |
+
+To contain an incident, swap to the lockdown policy. It disables diagnostics and cuts the infotainment budget without a restart:
+
+```sh
+echo "reload vehicle-lockdown.policy" > /dev/qguard/control && cat /dev/qguard/control
+```
+
 ### SOC export
 
-Each line of `/dev/qguard/events.json` is one self-contained record:
+Each line of `/dev/qguard/events.json` is one self-contained record (digest shortened here):
 
 ```json
 {"schema":"qguard.event.v1","kind":"recent","ts_s":0.500000,"last_s":0.500000,"repeat":1,"action":"DROP","reason":"identity","severity":"high","ecu":2,"can_id":160,"pid":900,"uid":4004,"policy_sha256":"94455f68…"}
 ```
 
 Every string value is a fixed token, so the output cannot be injected into, and a record is never emitted truncated. `severity` is `high` for identity, policy and producer violations, `medium` for rate, timing and payload, and `low` otherwise.
-
 
 ### SOC forwarder (`tools/qg_soc_forward.py`)
 
@@ -498,7 +604,7 @@ export QG_SOC_TOKEN=...        # secrets come from the environment, never the co
 export QG_SOC_HMAC_KEY=...     # optional: HMAC-SHA256 signature on every batch
 python3 qg_soc_forward.py --vehicle-id VIN-DEMO-001 --state /var/qguard/soc.state \
     --sink https://soc.example.com/ingest \
-    --sink syslog+tcp://siem.example.com:6514 \
+    --sink syslog+tcp://siem.example.com:601 \
     --sink file:/var/log/qguard-soc.jsonl
 ```
 
@@ -509,7 +615,7 @@ python3 qg_soc_forward.py --vehicle-id VIN-DEMO-001 --state /var/qguard/soc.stat
 | Envelope | schema `qguard.soc.v1`: sequence number, vehicle id, forwarder host, UTC receive time, severity, original event |
 | Resilience | Per-sink bounded queues, exponential backoff with jitter, overflow counted, final flush on SIGTERM |
 | Input safety | Every record validated against the exact schema (key set, types, ranges, fixed tokens); anything else is counted and dropped |
-| Transport safety | HTTPS with certificate verification (TLS 1.2+, optional `--ca-file`); plain http refused unless `--allow-insecure-http`; redirects never followed, so the token cannot leak |
+| Transport safety | HTTPS with certificate verification (TLS 1.2+, optional `--ca-file`); plain http refused unless `--allow-insecure-http`; redirects never followed, so the token cannot leak. The syslog sinks are **not encrypted**: use them only on a trusted network or through a TLS relay. |
 
 `python3 qg_soc_forward.py --source events.json --once` processes a single snapshot, which is handy for testing on the host. `make py-test` runs its 29 unit tests, including real HTTP, syslog and file round trips.
 
@@ -585,7 +691,7 @@ The right-hand column is what the gateway reported on the QNX 8.0 target ([full 
 | Step | What happens | What QGuard should show | Measured on QNX 8.0 |
 |---|---|---|---|
 | Learn | 4 ECUs at 5/10/100/50 ms, priorities 40/30/15/12 | `PROTECTING (4 ids profiled, 4 periodic)` | after 15 s: 4,630 frames, 0 drops |
-| Flood | Head unit floods at max rate, prio 10 | `rate` drops; brake p99 latency unchanged | 83,165 of 83,296 dropped; chassis p99 159 µs |
+| Flood | Head unit floods at max rate, prio 10 | `rate` drops; brake p99 latency barely moves | 83,165 of 83,296 dropped; chassis p99 143 → 159 µs |
 | Spoof | Head unit sends the brake id, then claims to *be* the brake ECU | `policy` + `identity` drops | 1,000 / 1,000 dropped (500 + 500) |
 | Inject | Second process with the brake ECU's uid sends brake frames | `dup_producer` drops | 2,500 / 2,500 dropped |
 | Scan | Head unit sweeps all 2,048 identifiers | `policy` + `rate` drops | 5,984 of 6,000 dropped; the rest were head-unit ids within budget |
@@ -632,12 +738,22 @@ Measured by the gateway itself in a full run of `sh demo.sh` (about 47 s, 109,24
 | Metric | Value |
 |---|---|
 | brake_ecu RTT p50 / p99 / max, whole run | 87 µs / 255 µs / 1.57 ms (5 ms period) |
-| chassis (brake) latency p99 during the 83,000-frame flood | 159 µs (p50 39 µs) |
+| chassis (brake) latency p99, from start-up to the end of the 83,000-frame flood | 159 µs (p50 39 µs) |
 | brake_ecu deadline misses (5 ms) | **0 of 9,057** frames, and no brake frame was dropped |
 | decision cost p50 / p99 | 1.7 µs / 9.2 µs (emulated CPU) |
 | frames blocked per attack class | rate 84,014 · policy 5,732 · dup_producer 2,500 · timing 1,503 · identity 500 · payload 50 |
-| drops of legitimate traffic | brake, engine, door: 0 outside their own compromise windows. head_unit: 97 rate drops during the flood, because the attacker shares its group budget (by design) |
+| drops of legitimate traffic | brake, engine, door: 0 outside their own compromise windows. head_unit: 97 rate drops, because the attacker runs as the head unit and spends the same per-ECU budget (by design) |
 | audit trail | both control commands logged with kernel-attested pid/uid; reload of `/etc/passwd` refused |
+
+**Brake latency as the run progresses.** The `chassis` row at each point where the demo prints it. The figures are cumulative since start-up, so they show drift, not the latency of each phase on its own.
+
+| Point in the run | Brake frames passed | p50 | p99 | max |
+|---|---|---|---|---|
+| Baseline, normal traffic only | 2,805 | 39 µs | 143 µs | 395 µs |
+| After the 83,296-frame flood | 3,813 | 39 µs | 159 µs | 656 µs |
+| End of run, after all six attacks | 9,057 | 39 µs | 159 µs | 656 µs |
+
+> **Results vary between runs.** In one later run on the same emulated target, the timing check wrongly dropped **2 of 9,051 genuine brake frames**, still with 0 missed deadlines. The cause has not been found yet. Where a wrong drop is worse than a missed injection, set `timing=alert` on that group: timing anomalies are then reported but forwarded, and every other check still drops.
 
 ## Quality and assurance
 
@@ -693,7 +809,7 @@ tests/             test_core.c (unit), test_scenario.c (attack replay), test_fuz
                    test_soc_forward.py (forwarder tests), fixtures/ (real renderer output)
 examples/codelab/  tickstats.c, companion code for docs/CODELAB.md
 docs/              ARCHITECTURE, CODE_REVIEW, CODELAB, DEVPOST_SUBMISSION, VIDEO_SCRIPT,
-                   SUBMISSION_CHECKLIST
+                   SUBMISSION_CHECKLIST, demo-qnx800-qemu.log (unedited on-target run)
 .github/           CI: tests, sanitizers, fuzzing, static analysis, soak
 SECURITY.md        trust boundaries, hardening, residual risks, vulnerability reporting
 ```
@@ -701,14 +817,17 @@ SECURITY.md        trust boundaries, hardening, residual risks, vulnerability re
 ## Limitations (stated plainly)
 
 - **The bus is simulated over message passing.** On QEMU there is no CAN controller, so ECUs talk to the gateway as processes, which is the software-defined-vehicle case. Bridging to physical CAN through a QNX CAN driver is the next step (see roadmap).
+- **The timing check can drop a genuine frame.** It happened once in ~10 M frames in the host soak, and to 2 of 9,051 brake frames in one run on the emulated QNX target (cause not yet found). `timing=alert` makes the check alert-only for a group.
+- **Performance is measured only under emulation.** The aarch64le build compiles cleanly but has not yet been run on a board.
 - **11-bit standard identifiers only.** No 29-bit extended IDs or CAN FD yet.
-- **Learning must be clean** and should cover at least ~100 periods of the slowest periodic ECU (12 s in the demo for a 100 ms ECU). IDs with too few samples still get policy, identity, rate and payload protection, but not timing.
-- **A compromised ECU injecting from its own process, timed to land exactly where its next real frame belongs, is ambiguous** to any timing detector. QGuard alerts on it, and separate processes are always caught by `dup_producer`. After a compromise ends, the schedule grid re-locks within a few periods (at most one dropped frame in testing).
+- **Learning must be clean** and should cover at least ~100 periods of the slowest periodic ECU (12 s in the demo for a 100 ms ECU). IDs with too few samples still get policy, identity, rate and payload protection, but not timing. An allowed ID that never appeared during learning gets the six deterministic checks only.
+- **A compromised ECU injecting from its own process, timed to land exactly where its next real frame belongs, is ambiguous** to any timing detector. The injected frame can take the slot, and the genuine frame that follows is then the one flagged. An injector in a separate process is caught by `dup_producer` instead. After a compromise ends, the schedule grid re-locks within a few periods (at most one dropped frame in testing).
 - **The first process to send an identifier owns it.** A rogue process that shares an ECU's uid and starts first could claim it; QNX secpol type labels are the planned fix.
 - **ECU processes must start as root** to drop to their own uid. That is the demo's stand-in for a production launcher.
 
 ## Roadmap
 
+- [ ] Find the cause of the 2 wrongly dropped brake frames seen in one emulated run, and repeat the measurements on real hardware.
 - [ ] Physical CAN bridge: forward `FWD` verdicts to a QNX CAN driver on a Raspberry Pi 4 with a CAN HAT.
 - [ ] QNX security policies (secpol) to label ECU process types, so identity rests on type labels as well as uids.
 - [ ] Signed policy files, plus an audit log on a separate resource manager.
@@ -730,7 +849,7 @@ SecOC authenticates frames with keys held by each ECU. That protects the bus, bu
 <details>
 <summary><b>Does the gateway add latency to safety traffic?</b></summary>
 
-Very little. A decision costs about 10 ns on a modern host CPU and runs at the sender's priority thanks to priority inheritance, so a low-priority flood cannot delay the brake ECU. On the QNX 8.0 target, even on an emulated CPU, the brake ECU's round trip stayed at 87 µs median and 255 µs p99 against its 5 ms period. During an 83,000-frame flood, the gateway latency p99 for the brake ECU's group was 159 µs, and the run had 0 deadline misses in 9,057 brake frames.
+Very little. A decision costs about 10 ns on a modern host CPU and runs at the sender's priority thanks to priority inheritance, so a low-priority flood cannot delay the brake ECU. On the QNX 8.0 target, even on an emulated CPU, the brake ECU's round trip stayed at 87 µs median and 255 µs p99 against its 5 ms period. After an 83,000-frame flood, the gateway latency p99 for the brake ECU's group stood at 159 µs, up from 143 µs before it, and the run had 0 deadline misses in 9,057 brake frames.
 </details>
 
 <details>
@@ -755,6 +874,18 @@ Both. The portable engine is tested on Linux in CI. The QNX programs are built w
 <summary><b>Why does the brake ECU's group show 3,000 drops if no brake frame was dropped?</b></summary>
 
 Those frames came from attackers that claimed to be the brake ECU, so they are counted against its group: 500 from the head unit masquerading as it (dropped by `identity`) and 2,500 from a rogue process running under its uid (dropped by `dup_producer`). The brake ECU's own line shows `sent=9057 fwd=9057 drop=0`.
+</details>
+
+<details>
+<summary><b>What happens if the gateway itself stops?</b></summary>
+
+ECU processes send through the gateway, so frames stop being forwarded: their `MsgSend()` fails with an error instead of bypassing the checks. That is fail-closed for security, but a production vehicle would also need a supervisor to restart the gateway and a safe state for each ECU. Neither is part of this project.
+</details>
+
+<details>
+<summary><b>Does swapping the policy lose what the gateway has learned?</b></summary>
+
+No. A reload replaces the policy, refills the rate budgets and keeps the learned models and identifier ownership. If the new file has any error, the old policy stays in force.
 </details>
 
 ## Glossary
