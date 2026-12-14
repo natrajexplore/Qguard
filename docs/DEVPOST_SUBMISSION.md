@@ -8,7 +8,7 @@
 | Tagline (≤ 200 chars) | A zero-trust in-vehicle network gateway for QNX 8.0: every ECU is a process, every CAN frame is a message, and identity comes from the microkernel, not the packet. |
 | Category | **Automotive & Mobility** |
 | Repository | `https://github.com/natrajexplore/qguard` |
-| Demo video | `https://youtu.be/<id>` *(public, under 3 minutes)* |
+| Demo video | `https://youtu.be/e1cHzIn6Uxc` *(public, 2:49)* |
 | Built with | `qnx` `qnx-sdp-8.0` `qnx-everywhere` `c` `qemu` `posix` `message-passing` `resource-manager` `automotive` `cybersecurity` |
 | Bonus prizes | Best Use of QNX-specific Technologies (automatic). Optional: Best Codelab/Tutorial, by publishing `docs/CODELAB.md` and pasting its URL |
 

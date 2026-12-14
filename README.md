@@ -14,6 +14,8 @@
 
 **Every ECU is a QNX process. Every CAN frame is a message to the gateway.<br>Identity comes from the microkernel, never from the packet.**
 
+**[▶ Watch the demo video (2:49)](https://youtu.be/e1cHzIn6Uxc)**
+
 [Why](#why-this-problem) ·
 [How it works](#how-it-works) ·
 [Quick start](#quick-start) ·
